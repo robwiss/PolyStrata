@@ -4609,7 +4609,7 @@ def inkling_forced_call(force: str | None) -> str | None:
     name = force.partition(FUNC_START)[2].partition(">")[0].strip()
     if not name:
         return None
-    return INK_MSG + name + '<|content_invoke_tool_json|>{"name":' + json.dumps(name) + ',"args":'
+    return INK_MSG + name + INK_TOOL_JSON + '{"name":' + json.dumps(name) + ',"args":'
 
 
 def _held_tail(text: str, tags) -> int:
@@ -4710,18 +4710,28 @@ class InklingOutputParser(OutputParser):
 
     def _call(self, body: str) -> list[Event]:
         """A call block's body, {"name": NAME, "args": {...}}: the call, or the block as text."""
-        raw = INK_MSG + self.header + "<|content_invoke_tool_json|>" + body
+        raw = INK_MSG + self.header + INK_TOOL_JSON + body
         started, self.scall = self.scall, None    # the call announced at its header, for this block only
         try:
             obj = json.loads(body)
         except ValueError:
             obj = None
         if not isinstance(obj, dict):
+            self.unread += 1
+            hdr = self.aliases.get(self.header.strip(), self.header.strip())
+            if hdr and not self._callable(hdr) and len(self.unread_names) < 5:
+                self.unread_names.append(hdr[:80])
             return [Event("content", raw)]
-        name = obj.get("name") if isinstance(obj.get("name"), str) else self.header.strip()
+        raw_name = obj.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else self.header.strip()
         name = self.aliases.get(name, name)
         args = obj.get("args", obj.get("arguments", {}))
         if not isinstance(args, dict) or not self._callable(name):
+            # counted as OutputParser counts a <tool_call> block it returns as text: the server logs it, names an
+            # undeclared tool in strata_rejected_tool_calls, and (a) may have the reply written again (InklingCallHold)
+            self.unread += 1
+            if name and not self._callable(name) and len(self.unread_names) < 5:
+                self.unread_names.append(name[:80])
             return [Event("content", raw)]
         call = ToolCall(name, args)
         out = []

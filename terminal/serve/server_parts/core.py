@@ -3,9 +3,10 @@ so every caller and test still reaches them as `serve.server.<name>`."""
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import re
-from serve.frontend import CALL_END, CALL_START, FUNC_END, FUNC_START, Event
+from serve.frontend import CALL_END, CALL_START, FUNC_END, FUNC_START, INK_END, INK_MSG, INK_STOP, INK_TOOL_JSON, Event
 
 from serve.server_parts.base import RATE_MIN_SPAN_S
 
@@ -494,13 +495,19 @@ def markup_names(text: str) -> list[str]:
     return [m.group(1).strip() for m in re.finditer(r"<function=([^<>\n]+?)>", text)]
 
 
-def tool_retry_note(reason: str, names: list[str], declared: list[str], near: str | None) -> str:
-    """(a): the user-turn note the one retry reads: why the call was not run, the declared tools, the hint."""
+def _retry_why(reason: str, names: list[str], declared: list[str], near: str | None) -> tuple[str, str, str]:
+    """(a): why the call was not run, the declared tools as a list, the hint: what both retry notes say."""
     what = {"rejected": "it names " + ", ".join(f"`{x}`" for x in names) + ", which is not one of the tools you can call",
             "cut_off": "it was cut off before its end",
             "unreadable": "it is not in a form that can be read"}[reason]
     listed = ", ".join(declared[:40]) + (f" and {len(declared) - 40} more" if len(declared) > 40 else "")
     hint = f" Did you mean `{near}`?" if near else ""
+    return what, listed, hint
+
+
+def tool_retry_note(reason: str, names: list[str], declared: list[str], near: str | None) -> str:
+    """(a): the user-turn note the one retry reads: why the call was not run, the declared tools, the hint."""
+    what, listed, hint = _retry_why(reason, names, declared, near)
     return (f"[PolyStrata server] Your last reply ended with a tool call that was not run: {what}.{hint} The tools you can "
             f"call are: {listed}. Write the call again in this form, with a tool from that list:\n"
             f"{CALL_START}\n{FUNC_START}TOOL_NAME>\n<parameter=PARAMETER_NAME>\nvalue\n</parameter>\n{FUNC_END}\n{CALL_END}\n"
@@ -517,6 +524,64 @@ def _partial_opener_start(text: str) -> int:
             or (len(tail) < len(FUNC_START) and FUNC_START.startswith(tail))):
         return k
     return -1
+
+
+# a declared tool that runs commands: a harness that runs some of its tools as commands (omp's MCP tools, `mcp__x_y`)
+# lists them in the prompt but not among the request's tools, and a small model calls them as tools of their own
+COMMAND_TOOLS = ("bash", "shell", "sh", "pwsh", "powershell", "terminal", "run_command", "run_shell_command", "exec_command")
+INK_TOOL_MSG, INK_TEXT = "<|message_tool|>", "<|content_text|>"
+
+
+def _safe_ink_header(header: str) -> str:
+    """A tool-turn header that cannot inject Inkling control tags or whitespace."""
+    return header if header and not any(c.isspace() or c in "<>" for c in header) else "tool"
+
+
+def _split_ink_call(text: str) -> tuple[str, str] | None:
+    """If `text` holds an Inkling 2 call block (`INK_MSG...INK_TOOL_JSON...`), return (prefix, block); else None."""
+    p = text.find(INK_MSG)
+    if p >= 0 and text.find(INK_TOOL_JSON, p + len(INK_MSG)) >= 0:
+        return text[:p], text[p:]
+    return None
+
+
+def _ink_block_name(block: str) -> str:
+    """The tool name InklingOutputParser._call() resolves for one call block: JSON's non-empty `"name"`, else header."""
+    hdr, sep, body = block[len(INK_MSG):].partition(INK_TOOL_JSON)
+    if not sep:
+        return ""
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict) and isinstance(obj.get("name"), str) and obj["name"].strip():
+        return obj["name"].strip()
+    return hdr.strip()
+
+
+def inkling_retry_note(reason: str, names: list[str], declared: list[str], near: str | None) -> str:
+    """(a) for Inkling 2: the tool answer the one retry reads, as a harness's error for a tool it does not have."""
+    what, listed, hint = _retry_why(reason, names, declared, near)
+    runner = next((d for d in declared if d.lower() in COMMAND_TOOLS), None) if reason == "rejected" else None
+    run = (f" If your instructions describe `{names[0]}` as a command, run it with the `{runner}` tool."
+           if runner and names and not near else "")
+    return (f"[PolyStrata server] Error: this tool call was not run: {what}.{hint}{run} The tools you can call are: "
+            f"{listed}. Call one of them, or answer in plain text if no tool is needed.")
+
+
+def inkling_retry_turn(header: str, note: str, *, close: bool = False) -> str:
+    """The text that ends the reply and answers its call with `note`, as Inkling 2's template writes a tool's answer;
+    the model's next reply follows it."""
+    return (INK_END if close else "") + INK_STOP + INK_TOOL_MSG + _safe_ink_header(header) + INK_TEXT + note + INK_END
+
+
+def encode_inkling_retry_turn(tok, header: str, note: str, *, close: bool = False, forced: str = "") -> list[int]:
+    """Encode inkling_retry_turn() + forced opening so untrusted header/note text cannot inject control tokens."""
+    return (tok.encode((INK_END if close else "") + INK_STOP + INK_TOOL_MSG, parse_special=True)
+            + tok.encode(_safe_ink_header(header), parse_special=False)
+            + tok.encode(INK_TEXT, parse_special=True)
+            + tok.encode(note, parse_special=False)
+            + tok.encode(INK_END + forced, parse_special=True))
 
 
 class ToolMarkupHold:
@@ -671,6 +736,114 @@ class ToolMarkupHold:
 
     def reply_text(self) -> str:
         return "".join(self.sent)
+
+    def dead(self) -> tuple[int, str] | None:
+        """The held markup the reply ends in, as dead_markup_tail gives it; None when there is none (or a call came out)."""
+        return dead_markup_tail(self.text) if self.held and not self.calls else None
+
+    def names(self) -> list[str]:
+        """The tool names written in the held markup."""
+        return markup_names(self.text)
+
+    def unread_tail(self, rejected_names: set[str], finish: str = "stop", aliases: dict | None = None) -> dict | None:
+        """The unread_tool_markup record for the reply that went out, if it ends in unreadable/cut markup not already
+        named in `rejected_names` (strata_rejected_tool_calls)."""
+        text = self.reply_text()
+        tail = dead_markup_tail(text)
+        if tail is not None and not rejected_names.intersection(markup_names(text[tail[0]:])):
+            return {"reason": tail[1], "chars": len(text) - tail[0]}
+        return None
+
+
+class InklingCallHold(ToolMarkupHold):
+    """(a) for Inkling 2: InklingOutputParser returns a call block it does not take as a call (a tool the request did not
+    declare, JSON that does not read) as one content event, the block as written.  It is held until the reply goes on
+    (then sent as it is) or ends in it (then the server answers it as a tool would, with the error, and lets the model
+    write its reply's end again, once)."""
+
+    def __init__(self, armed: bool):
+        super().__init__(armed)
+        self._tail_chars = 0
+        self._tail_names: list[str] = []
+
+    def _send(self, ev: Event) -> Event:
+        super()._send(ev)
+        text = ev.text or ""
+        split = _split_ink_call(text)
+        if split is not None:
+            prefix, block = split
+            if prefix.strip():
+                self._tail_chars, self._tail_names = 0, []
+            elif self._tail_chars:
+                self._tail_chars += len(prefix)
+            self._tail_chars += len(block)
+            name = _ink_block_name(block)
+            if name:
+                self._tail_names.append(name)
+        elif text.strip():
+            self._tail_chars, self._tail_names = 0, []
+        elif self._tail_chars:
+            self._tail_chars += len(text)
+        return ev
+
+    def push(self, evs: list) -> list:
+        out = []
+        for ev in evs:
+            if ev.kind != "content":
+                if ev.kind in ("tool_start", "tool_call"):
+                    self.calls = True
+                    (self.started if ev.kind == "tool_start" else self.finished).add(ev.call.id)
+                out += self.release()
+                if ev.kind in ("tool_start", "tool_call"):
+                    self._tail_chars, self._tail_names = 0, []
+                out.append(ev)
+                continue
+            text = ev.text or ""
+            split = _split_ink_call(text) if self.armed else None
+            if split is not None:
+                prefix, block = split
+                if prefix:
+                    if self.held and prefix.strip():
+                        out += self.release()
+                        out.append(self._send(Event("content", prefix)))
+                    elif self.held:
+                        self.held.append(Event("content", prefix))
+                        self.text += prefix
+                    else:
+                        out.append(self._send(Event("content", prefix)))
+                self.held.append(Event("content", block))
+                self.text += block
+                self.closed = True
+                continue
+            if self.held and text.strip():
+                out += self.release()                   # text after the block: the reply goes on
+            elif self.held:
+                self.held.append(ev)
+                self.text += text
+                continue
+            out.append(self._send(ev))
+        return out
+
+    def dead(self) -> tuple[int, str] | None:
+        return (0, "unreadable") if self.held and not self.calls else None
+
+    def names(self) -> list[str]:
+        out = []
+        for ev in self.held:
+            text = ev.text or ""
+            if text.startswith(INK_MSG) and INK_TOOL_JSON in text:
+                name = _ink_block_name(text)
+                if name:
+                    out.append(name)
+        return out
+
+    def unread_tail(self, rejected_names: set[str], finish: str = "stop", aliases: dict | None = None) -> dict | None:
+        if not self._tail_chars:
+            return None
+        resolved = {(aliases or {}).get(n, n) for n in self._tail_names}
+        if rejected_names.intersection(resolved):
+            return None
+        return {"reason": "cut_off" if finish == "length" else "unreadable", "chars": self._tail_chars}
 
 
 def prompt_tokens_seen(prompt_tokens: int, last: dict) -> int:
