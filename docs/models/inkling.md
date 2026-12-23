@@ -299,7 +299,7 @@ runs on Metal as well, reaching 106.9 and 142.9 aggregate tokens/s on IQ3_S (+34
 | | |
 | --- | --- |
 | **Graphics card** | One **NVIDIA** card with **8 GB of VRAM or more**. It has run on an RTX 5090 (32 GB) and on an RTX 4070 Laptop (8 GB). About 3.7 GB are taken before any expert at a 32K context. Or an **Apple Silicon Mac** (beta): it has run on an M5 Ultra. |
-| **RAM** | About **21, 15, 17 or 13 GB** beside an 8 GB card for UD-Q4_K_XL, IQ3_S, UD-Q3_K_XL and UD-Q2_K_XL, the installer's estimate. A 32 GB card holds any of them whole (a 12 or 16 GB card holds IQ3_S whole). On a Mac, setup takes IQ3_S from 24 GB of unified memory and UD-Q2_K_XL below that. |
+| **RAM** | About **21, 17, 15, 17 or 13 GB** beside an 8 GB card for UD-Q4_K_XL, RWHT128-V2D, IQ3_S, UD-Q3_K_XL and UD-Q2_K_XL, the installer's estimate. A 32 GB card holds any of them whole (a 16 GB card holds IQ3_S and RWHT128-V2D whole at 32K context). On a Mac, setup takes IQ3_S from 24 GB of unified memory and UD-Q2_K_XL below that. |
 | **Disk** | 9.7 to 18.2 GB (the model file and its 0.55 GB DFlash2 drafter). |
 | **System** | Linux or Windows 10 / 11, and a current NVIDIA driver; or macOS 15 or newer. |
 
@@ -500,21 +500,24 @@ s with a profile). The 13.6 and 9.1 GB sizes read the same profile; it was not m
 ./setup.sh --family inkling
 ```
 
-Add `--model IQ3_S`, `--model UD-Q3_K_XL` or `--model UD-Q2_K_XL` for a smaller size.
+Add `--model RWHT128-V2D`, `--model IQ3_S`, `--model UD-Q3_K_XL` or `--model UD-Q2_K_XL` for a smaller size.
 
 ## Which model should I pick?
 
 | Size | What it is | Download | RAM beside an 8 GB card |
 | --- | --- | ---: | ---: |
 | **UD-Q4_K_XL** | 4-bit experts, 8-bit where they write ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 18.2 GB | about 21 GB |
-| **IQ3_S** | 3.5-bit GSQ-RCO mixed quantization ([ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)): fits 12 and 16 GB cards whole | 12.0 GB | about 15 GB |
+| **RWHT128-V2D** | 4-bit RWHT128 core + 2/4-bit outer experts (48/48 Ampere int8 tensor cores): tuned for 12-16 GB NVIDIA cards ([community](https://huggingface.co/robwiss/Inkling-2-Mini-RWHT128-GGUF)) | 13.4 GB | about 17 GB |
+| **IQ3_S** | 3.5-bit GSQ-RCO mixed quantization ([ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF)): fits 16 GB cards whole | 12.0 GB | about 15 GB |
 | **UD-Q3_K_XL** | 3- and 4-bit experts mixed ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 14.2 GB | about 17 GB |
 | **UD-Q2_K_XL** | 1- to 2-bit experts: the smallest ([Unsloth](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)) | 9.7 GB | about 13 GB |
 
 Each download includes the 0.55 GB DFlash2 draft model (`Inkling-2-Mini-DFlash2-mix.safetensors`). Existing DSpark GGUF
 files (`dspark-Inkling-2-Mini-Q8_0.gguf`, both Unsloth's original layout and ISTA-DASLab's `markov_w2` layout) remain
 supported via `--draft-model`. For the Unsloth sizes, the installer downloads the main files under the repository's `Mainline_Support`
-folder, the layout llama.cpp runs (`inkling2_loop`); `IQ3_S` is fetched directly from ISTA-DASLab's repository (already
+folder, the layout llama.cpp runs (`inkling2_loop`); `RWHT128-V2D` applies an offline 128-wide Walsh-Hadamard rotation
+with `Q4_0` prelude/core routed experts (`L00-L17`) and `IQ2_S`/`IQ4_NL` coda experts (`L18-L23`) so all 48 expert
+matrix groups run on Ampere+ int8 tensor cores; `IQ3_S` is fetched directly from ISTA-DASLab's repository (already
 `inkling2_loop`, with a BF16 `token_embd` that stays memory-mapped on the host so only 9.52 GB of routed experts compete
 for VRAM). The files at the top of Unsloth's repository (architecture `inkling2`, for example UD-IQ3_XXS) are
 Unsloth's layout of the same weights: the engine reads them too. Setup takes them with `--gguf-dir` or
@@ -522,6 +525,41 @@ Unsloth's layout of the same weights: the engine reads them too. Setup takes the
 `setup --custom-gguf <file>` also takes a quantization the installer does not offer (for example IQ4_NL) as a
 size of its own: its experts' size and the RAM estimate are read from the file's header, and the VRAM before any
 expert is the closest offered size's. `--custom-gguf` is not used on a Mac yet.
+
+## 12 GB cards and coding agents
+
+On a 12-16 GB NVIDIA Ampere or newer card (such as an RTX 3080 Ti 12 GB), setup defaults to **`RWHT128-V2D`**
+(12.00 GiB / 12.89 GB) with high-accuracy mode (no `--tail-skip`, `--attn-requant`, or `--loop-bf16`). On 12 GB
+partial-offload cards, setup also enables `--kv q8_0` ([Q8_KV.md](../Q8_KV.md)) and a bounded 2 GiB pinned host mirror
+(`--mirror-mib 2048`) whenever the PC has enough free RAM (`--kv fp16` and `--inkling-small-card on` remain available
+as opt-outs/opt-ins); on 16 GB cards, `RWHT128-V2D` fits whole at 32K context so FP16 KV and the DFlash2 drafter stay
+enabled by default. For 128K coding-agent sessions:
+
+```sh
+./setup.sh --family inkling --model RWHT128-V2D --context 131072
+```
+
+Measured on Windows 11 with a single RTX 3080 Ti 12 GB (`sm_86`, PCIe 3.0 x16), Core i9-10850K and 64 GB RAM (CUDA 13.2,
+`--kv q8_0 --mirror-mib 2048`, high-accuracy mode without `--tail-skip`):
+
+- **Idle speed and fidelity (Protocol G):** 16K / 32K prompt prefill reads at **1,794.6 / 1,858.3 tokens/s** (1.95× /
+  1.85× pre-patch `nvfp4_q2xl --kv q8_0` [`922.1 / 1,004.4`]; 1.98× / 1.89× pre-patch `--kv wht4` [`907.0 / 984.8`],
+  with `48/48` expert matrix groups on Ampere `i8_mma`), decode writes at **76.0 / 66.6 tokens/s** (-1.2% / +0.9% vs
+  pre-patch 11 GiB `q8_0` [`76.9 / 66.0`]; +38.4% / +17.5% vs pre-patch `wht4` [`54.9 / 56.7`]), **KL 0.02821** against
+  `IQ4_NL` (-18.9% vs `nvfp4_q2xl --kv q8_0` `0.03480`, `ΔNLL = -0.00905`), and **86.77%** 3× `inkeval` (`0` runaways).
+- **SWE-bench Verified 500 (`pass@1`, official `swebench 5.0.2` Docker grader):** **`317 / 500` resolved (63.40%**, 95%
+  Wilson CI `[59.09%, 67.51%]`) with `mini-swe-agent-v2-bash-only` (`reasoning_effort=high`, `T=1.0`, `top_p=0.95`,
+  `--max-context 131072 --kv q8_0 --no-draft`), averaging **50.2 effective tokens/s** across 131.06 hours (`88.7%`
+  resolve rate on the 335 tasks where the agent submitted; 165 tasks hit the 128K context or 250-turn ceiling).
+- **Compact coding-agent conversations around ~96K tokens:** in a paired 2-stage sequential fork study (`M = 26` tasks
+  crossing 96K × `K = 2` paired rollouts/arm from the identical 96K snapshot, `--network none`, 128K `q8_0`),
+  model-driven client compaction at 96K raised the resolve rate on forked `≥96K` trajectories from **5.8% (3/52) to
+  32.7% (17/52)** (**+26.9 pp**, `12W / 0L / 14T`, exact two-sided sign-flip `p = 0.00049`), lifted throughput by
+  **+10.8%** (`54.0` vs `48.8 tokens/s`), and cut prompt tokens by **15.3%** — projecting to **~68.5% (`68.47%`, +5.07
+  pp**, 95% FPC CI `[66.48%, 70.46%]`) across SWE-bench Verified 500. By contrast, extending uncompacted context to
+  256K with 4-bit KV (`--kv wht4`) rescued **0 / 4** failed-128K trajectories (`+0.0 pp`). Keep `--max-context 131072
+  --kv q8_0` and configure your coding agent to summarize/compact around ~96K tokens rather than stretching raw context
+  past 128K.
 
 ## Two or more cards
 

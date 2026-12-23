@@ -138,6 +138,7 @@ HF_REVISIONS = {
     "unsloth/DeepSeek-V4-Flash-0731-GGUF": "fbbb5b93fb787c21338159b0af3318bb3f4d9768",               # 2026-10-15
     "unsloth/LFM2.5-24B-A2B-GGUF": "aacc77834f6aa568c93b4dbd6d295059736be98c",                        # 2026-10-20
     "unsloth/Inkling-2-Mini-GGUF": "ea0c79b2ecd73669e774c8519b79bfabfddbc027",                        # 2026-11-21
+    "robwiss/Inkling-2-Mini-RWHT128-GGUF": "43f5d518cb7fc7096bee67f49fcd7c6af213dded",                # 2026-12-25 (RWHT128-V2D)
     "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF": "f0da1097633dd7c2f5733e4077cff861be122245",            # 2026-11-28 (GSQ-RCO IQ3_S)
     "strata-engine/Inkling-2-Mini-DFlash2": "04ecd36faef74e696f0a7b6b3c119264442a6234",               # 2026-11-30 (DFlash2 mixed I8/SF4)
     "LiquidAI/LFM2.5-24B-A2B-GGUF": "d790f111166905bfb36a81e12a403701ac23a1ca",                       # 2026-11-17
@@ -998,10 +999,10 @@ FAMILIES = {
     # engine also reads: a --gguf-dir or --custom-gguf file of either is taken.  "parallel" (the engine's batch slots) is
     # opt-in on CUDA and Metal as for the other strata-poly families (batching disables the single-sequence drafter).  "vram_beside_gb" is the peak VRAM measured on an RTX 5090 with no expert on the card, a 10,081-token
     # prompt read 1,024 tokens at a time at a 32K context (2,916 MiB), plus the rows of the context's other tokens.
-    "inkling": {"title": "Inkling 2 Mini", "by": "Thinking Machines; quantized by Unsloth and ISTA-DASLab",
+    "inkling": {"title": "Inkling 2 Mini", "by": "Thinking Machines; quantized by Unsloth, ISTA-DASLab and community",
                 "about": "experimental, on the strata-poly engine: one NVIDIA card, Linux or Windows, or a Mac (beta); "
-                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 11.4 "
-                         "(GSQ-RCO IQ3_S), 13.6 or 9.1 GB",
+                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 12.9 "
+                         "(RWHT128-V2D), 11.4 (GSQ-RCO IQ3_S), 13.6 or 9.1 GB",
                 "hf": hf("unsloth/Inkling-2-Mini-GGUF") + "Mainline_Support/", "file": "Inkling-2-Mini-{q}.gguf",
                 "remote_suffix": "_file", "shards": 1,
                 "tag": "inkling-", "name": "inkling-2-mini", "engine": "poly", "vision": True, "experimental": True,
@@ -1031,7 +1032,15 @@ FAMILIES = {
                                           "download_gb": 18.2, "ram_gb": 21, "arena_gb": 15.797846016,
                                           "vram_beside_gb": 3.7,
                                           "draft_model": "Inkling-2-Mini-DFlash2-mix.safetensors"},
-                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 12/16 GB cards whole, and DFlash2 drafter",
+                           "RWHT128-V2D": {"about": "4-bit RWHT128 core + 2/4-bit outer experts (48/48 Ampere int8 tensor cores): tuned for 12-16 GB NVIDIA cards, and DFlash2 drafter",
+                                           "hf": hf("robwiss/Inkling-2-Mini-RWHT128-GGUF"),
+                                           "file": "Inkling-2-Mini-RWHT128-V2D.gguf",
+                                           "remote_suffix": "",
+                                           "draft_hf": hf("strata-engine/Inkling-2-Mini-DFlash2"),
+                                           "download_gb": 13.4, "ram_gb": 17, "arena_gb": 11.657281536,
+                                           "vram_beside_gb": 3.6, "pick_extra_gb": 999,
+                                           "draft_model": "Inkling-2-Mini-DFlash2-mix.safetensors"},
+                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 16 GB cards whole, and DFlash2 drafter",
                                      "hf": hf("ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"),
                                      "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
                                      "remote_suffix": "",
@@ -1049,6 +1058,8 @@ FAMILIES = {
                                           "draft_model": "Inkling-2-Mini-DFlash2-mix.safetensors"}},
                 "sha256": {"Inkling-2-Mini-UD-Q4_K_XL.gguf":
                            (17629760736, "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"),
+                           "Inkling-2-Mini-RWHT128-V2D.gguf":
+                           (12887517984, "6de6fee90cd01e042adf05672dbb97710e99259340eb42cd849ccfe1f4e98bb1"),
                            "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf":
                            (11425259648, "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"),
                            "Inkling-2-Mini-UD-Q3_K_XL.gguf":
@@ -11394,6 +11405,20 @@ def poly_default(sizes, ram, vram_gb) -> str:
                 min(sizes, key=lambda m: poly_ram_need(sizes[m], vram_gb)))
 
 
+def poly_default_for(family: str, sizes, ram: float, vram_gb: float, gpu: dict, hip: bool) -> str:
+    """Default size for `poly_setup`: prefers Inkling 2 Mini RWHT128-V2D on 12-16 GB NVIDIA Ampere+ cards (where
+    all 48 expert groups hit int8 tensor cores), while keeping `poly_default` unchanged for 8-11 GB, 24+ GB, Turing and AMD."""
+    if (family == "inkling" and not hip and gpu.get("vendor") in (None, "nvidia")
+            and 11.5 <= vram_gb < 18.0 and "RWHT128-V2D" in sizes):
+        try:
+            arch = int(str(gpu.get("arch") or "").removeprefix("sm_") or 0)
+        except (TypeError, ValueError):
+            arch = 0
+        if arch >= 80 and ram >= poly_ram_need(sizes["RWHT128-V2D"], vram_gb) - 4:
+            return "RWHT128-V2D"
+    return poly_default(sizes, ram, vram_gb)
+
+
 def poly_ram_need(d, vram_gb) -> float:
     """About the GB of RAM a size wants on that card: the experts the card does not hold, in the OS file cache,
     and room for the rest.  An estimate from one machine (32 GB of VRAM, 120 GB of RAM)."""
@@ -11606,6 +11631,20 @@ def poly_basinkv_args(family: str, a, *, is_mac: bool | None = None, gpu=None, h
     return out
 
 
+def poly_has_saved_args(paths) -> bool:
+    """Whether an earlier run config of this model (any of `paths`) exists with a valid `args` list."""
+    for p in paths:
+        if p is None or not p.is_file():
+            continue
+        try:
+            args = json.loads(p.read_text(encoding="utf-8-sig")).get("args")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(args, list):
+            return True
+    return False
+
+
 def poly_saved_kv(paths) -> str | None:
     """--kv of an earlier run config of this model (the first of `paths` there is), or None."""
     for p in paths:
@@ -11729,16 +11768,9 @@ def poly_saved_conv(paths) -> int | str | None:
     return None
 
 
-def poly_small_card(a, fam, paths) -> str | None:
-    """A family's "small_card_args": "on" (the default) or "off" (the high-accuracy mode: none of them), as chosen
-    for this model whatever the card: --inkling-small-card says it, else the earlier run config of this model (the
-    first of `paths` there is) keeps its "small_card": "off", so an install moved from a card that holds every expert
-    back to a small one stays off.  None for a family without them.  Whether they are written depends on the card too
-    (poly_setup)."""
-    if not fam.get("small_card_args"):
-        return None
-    if getattr(a, "inkling_small_card", None):
-        return a.inkling_small_card
+def poly_saved_small_card(paths) -> str | None:
+    """Explicit "small_card" ("on" or "off") of an earlier run config of this model (the first of `paths` there is),
+    or None when unset."""
     for p in paths:
         if p is None or not p.is_file():
             continue
@@ -11746,8 +11778,21 @@ def poly_small_card(a, fam, paths) -> str | None:
             saved = json.loads(p.read_text(encoding="utf-8-sig")).get("small_card")
         except (OSError, ValueError, AttributeError):
             continue
-        return "off" if saved == "off" else "on"
-    return "on"
+        return saved if saved in ("on", "off") else None
+    return None
+
+
+def poly_small_card(a, fam, paths, default: str = "on") -> str | None:
+    """A family's "small_card_args": "on" or "off" (the high-accuracy mode: none of them), as chosen for this model
+    whatever the card: --inkling-small-card says it, else an earlier run config of this model (the first of `paths`
+    there is) keeps an explicit "small_card" ("off" or "on"), else `default` ("on" normally, "off" for RWHT128-V2D
+    on 12+ GB cards).  None for a family without them.  Whether they are written depends on the card too (poly_setup)."""
+    if not fam.get("small_card_args"):
+        return None
+    if getattr(a, "inkling_small_card", None):
+        return a.inkling_small_card
+    saved = poly_saved_small_card(paths)
+    return saved if saved is not None else default
 
 
 _INKLING_Q2_RE = re.compile(r"(?:^|[^a-z0-9])q2(?:[_\-.]|$)", re.IGNORECASE)
@@ -12588,7 +12633,7 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
     if multi:   # each card has its layers' dense weights; its own scratch and staging buffer cost ~2 GB a card more
         cards = {g["index"]: g for g in (amd_gpus() if hip else gpus())}
         vram = sum(cards[i]["vram_gb"] for i in multi) - 2.0 * (len(multi) - 1)
-    model = a.model or poly_default(sizes, ram, vram)
+    model = a.model or poly_default_for(family, sizes, ram, vram, gpu, hip)
     if not a.model and len(names) > 1:
         say()
         say("  Which size?  The RAM is setup's estimate for this card: the experts it does not hold stay in RAM.")
@@ -12908,7 +12953,8 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
            "that much less)")
     if fam.get("tail_skip"):
         args += ["--tail-skip", str(fam["tail_skip"])]
-    small = poly_small_card(a, fam, [cfg_path, adopted if adopted is not None and adopted.name == cfg_path.name else None])
+    small_default = "off" if (family == "inkling" and model == "RWHT128-V2D" and vram >= 11.5) else "on"
+    small = poly_small_card(a, fam, [cfg_path, earlier], default=small_default)
     part = small is not None and not multi and poly_held_gb(d, vram) < d["arena_gb"]
     if part and small == "on":
         args += fam["small_card_args"]
@@ -12939,6 +12985,15 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
             warn("skipping --basinkv on Apple Silicon Metal (--basinkv on Metal requires --basinkv-qsa for Qwen4)")
         elif is_uma_igpu(gpu):
             warn("skipping --basinkv on AMD UMA iGPU (shared system DRAM; BasinKV slows prefill without freeing discrete VRAM)")
+    if (family == "inkling" and model == "RWHT128-V2D" and part
+            and a.kv is None and not bkv_args and not poly_has_saved_args([cfg_path, earlier])
+            and poly_kv_card("q8_0", gpu, hip)):
+        kv = "q8_0"
+    if (family == "inkling" and model == "RWHT128-V2D" and part and not hip
+            and ram >= need_ram + 10 and "--mirror-mib" not in args):
+        args += ["--mirror-mib", "2048"]
+        ok("bounded pinned host mirror: --mirror-mib 2048 (keeps hot host-resident experts in 2 GiB of pinned RAM "
+           "for faster DMA without full-mirror RAM pressure)")
     if bkv_args:
         if kv and kv != "fp16":
             warn(f"--basinkv uses its own hot slab + quantized host tier; omitting --kv {kv}")
@@ -12976,8 +13031,13 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
            "model_name": base.lower() if base else f"{fam['name']}-{model.lower()}",
            "display_name": base if base else f"{title} {model}",
            "log": str(ROOT / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port}
-    if small == "off":
+    asked_small = getattr(a, "inkling_small_card", None)
+    saved_small = poly_saved_small_card([cfg_path, earlier])
+    if small == "off" and (small_default == "on" or asked_small == "off"
+                           or (asked_small is None and saved_small == "off")):
         cfg["small_card"] = "off"                      # kept by a later setup run, on any card (poly_small_card)
+    elif small == "on" and small_default == "off":
+        cfg["small_card"] = "on"                       # explicit opt-in on RWHT128-V2D >= 12 GB, kept across reruns
     if not draft_choice:
         cfg["mtp"] = False                             # kept by a later setup run until --mtp on (poly_draft_on)
     if fam.get("tool_call_recovery"):
@@ -13073,6 +13133,8 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
     if a.host and a.host not in ("127.0.0.1", "localhost"):
         say(f"  Other devices:    the server window prints this PC's address (http://<IP>:{port}/)"
             + ("" if a.api_key else " - no API key set: anyone on your network can use it"))
+    if family == "inkling" and ctx >= 131072:
+        say("  Coding agents:    at 128K context, configure your agent to compact/summarize conversations around ~96K tokens (docs/models/inkling.md)")
     say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
     if a.no_start:
         return 0

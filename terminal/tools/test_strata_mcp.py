@@ -842,6 +842,41 @@ class Helpers(unittest.TestCase):
         with self.assertRaises(M.ToolError):
             M.Tools(s).install_plan("qwen36-strata", "IQ3_S", 32768, "no", None, None, None, None, None, None, None)
 
+    def test_inkling_install_plan_uses_poly_default_for(self):
+        s = M.Strata(HERE.parent)
+        s.disk_free = lambda p: 1000.0
+        for label, gpus, backend, want in (
+            ("RTX 3080 Ti",
+             [{"index": 0, "name": "RTX 3080 Ti", "vram_gb": 12.0, "arch": "86", "usable": True, "vendor": "nvidia"}],
+             None, "RWHT128-V2D"),
+            ("RTX 4090",
+             [{"index": 0, "name": "RTX 4090", "vram_gb": 24.0, "arch": "89", "usable": True, "vendor": "nvidia"}],
+             None, "UD-Q4_K_XL"),
+            ("RTX 2080 Ti",
+             [{"index": 0, "name": "RTX 2080 Ti", "vram_gb": 12.0, "arch": "75", "usable": True, "vendor": "nvidia"}],
+             None, "UD-Q4_K_XL"),
+            ("RX 9070 XT",
+             [{"index": 0, "name": "RX 9070 XT", "vram_gb": 16.0, "arch": "gfx1201", "usable": True, "vendor": "amd"}],
+             None, "UD-Q4_K_XL"),
+            ("dual-vendor default",
+             [{"index": 0, "name": "RTX 3080 Ti", "vram_gb": 12.0, "arch": "86", "usable": True, "vendor": "nvidia"},
+              {"index": 0, "name": "RX 9070 XT", "vram_gb": 16.0, "arch": "gfx1201", "usable": True, "vendor": "amd"}],
+             None, "RWHT128-V2D"),
+            ("dual-vendor cuda",
+             [{"index": 0, "name": "RTX 3080 Ti", "vram_gb": 12.0, "arch": "86", "usable": True, "vendor": "nvidia"},
+              {"index": 0, "name": "RX 9070 XT", "vram_gb": 16.0, "arch": "gfx1201", "usable": True, "vendor": "amd"}],
+             "cuda", "RWHT128-V2D"),
+            ("dual-vendor hip",
+             [{"index": 0, "name": "RTX 3080 Ti", "vram_gb": 12.0, "arch": "86", "usable": True, "vendor": "nvidia"},
+              {"index": 0, "name": "RX 7600", "vram_gb": 8.0, "arch": "gfx1102", "usable": True, "vendor": "amd"}],
+             "hip", "UD-Q4_K_XL"),
+        ):
+            with self.subTest(label=label):
+                s.hardware = lambda fresh=False, g=gpus: {"ram_gb": 64.0, "gpus": g, "cpu": {"avx2": True}}
+                plan, args = M.Tools(s).install_plan("inkling", None, 32768, "no", None, None, None, backend, None, None, None)
+                self.assertEqual(plan["model"], want)
+                self.assertEqual(args[args.index("--model") + 1], want)
+
     def test_the_apps_drafting_off_reaches_setup_as_mtp_off(self):
         # notes-ctrl-fix-2: the app's Off on a Mac still fetched the draft layer; the installer had no word for it (the Terminal's 1821f298d passes --mtp off)
         s = M.Strata(HERE.parent)
