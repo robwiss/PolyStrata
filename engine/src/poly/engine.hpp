@@ -370,6 +370,7 @@ struct Options {
     std::string loop_adapter;     ///< Qwen4: opt-in Looped Qwen4 sidecar path (dir or .safetensors; empty = off)
     int loop_passes = 0;          ///< Qwen4: override loop pass count T (--loop-passes / --loop-depth; 0 = adapter default)
     std::string loopcd_ref;       ///< Qwen4: LoopCD-Hidden reference ("first" or "prev"; empty = adapter default)
+    int rwht128_weights = -1;     ///< Inkling 2: Famelos-Hive RWHT128 weight rotation (-1: auto from GGUF, 0: off, 1: on)
     int prompt_int8 = -1;         ///< Inkling 2 / Gemma 4 / Qwen4: prompt products on int8 tensor cores, as on Ampere,
                                   ///< on Turing and AMD's RDNA3 / RDNA4 (gemm_iq_i8_turing()); -1: the default (Turing
                                   ///< off, AMD on); 1: --prompt-int8; 0: --no-prompt-int8, the halves and BLAS
@@ -2109,6 +2110,7 @@ protected:
         return false;
     }
     bool moe_left_ = false;
+    bool rwht128_weights_ = false;   ///< Inkling 2: Famelos-Hive RWHT128 weight rotation active
     const float* moe_left_scale_ = nullptr;
     /// Opt-in single whole-model graph for full-VRAM decode/window (STRATA_POLY_FULL_GRAPH=1, default OFF on Metal/HIP/SYCL).
     static bool full_graph_enabled() noexcept;

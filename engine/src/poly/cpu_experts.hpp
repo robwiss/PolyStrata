@@ -173,10 +173,43 @@ Mxfp4PrepSignFn cpu_mxfp4_prep_sign(quant::Arith arith) noexcept;
 /// u_type is up's type: gate's in every file but the few that quantize the two apart.
 /// `late`, when given, marks the experts whose weights are still being read: their products come after the others',
 /// and `wait(j)` is called before experts[j]'s are read.  The sums are as without them.
+/// When `rwht128_down` is true, applies cpu_famelos_rwht128() to post-activation rows before down quantization.
 void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, int gu_type, int u_type, int d_type,
                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
                  const std::function<void()>* meanwhile = nullptr, const uint8_t* late = nullptr,
                  const std::function<void(int)>* wait = nullptr, float situ_beta = 0.f, float situ_lb = 0.f,
-                 bool ungated_sqrelu = false);
+                 bool ungated_sqrelu = false, bool rwht128_down = false);
+
+/// Exact symmetric involutory 128-wide Rademacher WHT (Q = D @ H_128 @ D / sqrt(128)) from
+/// godspede/inkling-llama-hive (Apache-2.0), matching GPU ink_famelos_rwht128().
+/// Transforms contiguous 128-float blocks in place.
+inline void cpu_famelos_rwht128(float* x, int n) {
+    constexpr uint64_t kSignLo = 0xD53A14921020E1CDULL;
+    constexpr uint64_t kSignHi = 0x9327923F37B82F9BULL;
+    constexpr float kInvSqrt128 = 0.08838834764831845f;
+    for (int base = 0; base + 128 <= n; base += 128) {
+        float* p = x + base;
+        for (int i = 0; i < 128; ++i) {
+            const uint64_t w = (i < 64) ? kSignLo : kSignHi;
+            if ((w >> (i & 63)) & 1ULL) p[i] = -p[i];
+        }
+        for (int len = 1; len < 128; len <<= 1) {
+            const int step = len << 1;
+            for (int i = 0; i < 128; i += step) {
+                for (int j = 0; j < len; ++j) {
+                    const float u = p[i + j];
+                    const float v = p[i + j + len];
+                    p[i + j] = u + v;
+                    p[i + j + len] = u - v;
+                }
+            }
+        }
+        for (int i = 0; i < 128; ++i) {
+            const uint64_t w = (i < 64) ? kSignLo : kSignHi;
+            const float s = ((w >> (i & 63)) & 1ULL) ? -kInvSqrt128 : kInvSqrt128;
+            p[i] *= s;
+        }
+    }
+}
 
 }  // namespace strata::poly

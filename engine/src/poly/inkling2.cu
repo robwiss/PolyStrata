@@ -6601,4 +6601,51 @@ void ds_head_pick(const DsScreen& h, const void* hq, const void* latq, const flo
     launched("ds_head_final");
 }
 
+namespace {
+// Exact symmetric involutory 128-wide Rademacher WHT from godspede/inkling-llama-hive (Apache-2.0):
+// Q = D @ H_128 @ D / sqrt(128), Q == Q^T, Q @ Q == I.
+__device__ __forceinline__ float famelos_rwht128_sign(int i) {
+    constexpr uint64_t kSignLo = 0xD53A14921020E1CDULL;
+    constexpr uint64_t kSignHi = 0x9327923F37B82F9BULL;
+    const uint64_t word = (i < 64) ? kSignLo : kSignHi;
+    return ((word >> (i & 63)) & 1ULL) ? -1.0f : 1.0f;
+}
+
+__global__ void ink_famelos_rwht128_kernel(float* x, QB* q8_out, int n_blocks) {
+    __shared__ float smem[128];
+    const int b = (int) blockIdx.x;
+    if (b >= n_blocks) return;
+    const int tid = (int) threadIdx.x;
+    const float s = famelos_rwht128_sign(tid);
+    float v = x[(size_t) b * 128 + tid] * s;
+#pragma unroll
+    for (int o = 1; o < WARP; o <<= 1) {
+        const float y = __shfl_xor_sync(0xffffffffu, v, o, WARP);
+        v = (tid & o) ? (y - v) : (v + y);
+    }
+    smem[tid] = v;
+    __syncthreads();
+    {
+        const float y = smem[tid ^ 32];
+        v = (tid & 32) ? (y - v) : (v + y);
+    }
+    __syncthreads();
+    smem[tid] = v;
+    __syncthreads();
+    {
+        const float y = smem[tid ^ 64];
+        v = (tid & 64) ? (y - v) : (v + y);
+    }
+    v = v * 0.08838834764831845f * s;
+    x[(size_t) b * 128 + tid] = v;
+    if (q8_out) q8_put(q8_out + (size_t) b * 4, tid, v);
+}
+}  // namespace
+
+void ink_famelos_rwht128(float* x, void* q8_out, int n_blocks, void* stream) {
+    if (n_blocks <= 0) return;
+    ink_famelos_rwht128_kernel<<<(unsigned) n_blocks, 128, 0, cs(stream)>>>(x, (QB*) q8_out, n_blocks);
+    launched("ink_famelos_rwht128");
+}
+
 }  // namespace strata::poly

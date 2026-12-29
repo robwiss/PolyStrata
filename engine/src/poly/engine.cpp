@@ -6124,8 +6124,8 @@ std::unique_ptr<Engine> Engine::open(const Options& given) {
         throw std::runtime_error("--cache-bias-from-rank and --consensus-bias are supported for qwen35moe and qwen4exp "
                                  "models; this is a '" + name + "' model");
     const bool gemma4 = name == "gemma4";
-    if ((!o.attn_requant.empty() || o.loop_bf16) && !inkling)
-        throw std::runtime_error("--attn-requant and --loop-bf16 are Inkling 2's; this is a '" + name + "' model");
+    if ((!o.attn_requant.empty() || o.loop_bf16 || o.rwht128_weights >= 0) && !inkling)
+        throw std::runtime_error("--attn-requant, --loop-bf16 and --rwht128-weights / --no-rwht128-weights are Inkling 2's; this is a '" + name + "' model");
     if (o.prompt_int8 >= 0 && !inkling && !gemma4 && !qwen4)
         throw std::runtime_error("--prompt-int8 / --no-prompt-int8 are supported for Inkling 2, Gemma 4 and Qwen4 models; this is a '" + name + "' model");
     if ((o.loopcd_hidden != 0.f || o.loopcd_set) && !inkling && !(qwen4 && !o.loop_adapter.empty()))
@@ -20992,7 +20992,8 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
         stats_.gpu_experts += n_cached;
 #if !defined(STRATA_GPU_METAL)
         if (n_far > 0) {   // on the second card while the first one and the CPU do theirs
-            ecard_->start(L, il, h_x_ + (size_t) at * e_row, m, card2, n_far, limit, gelu_, situ_beta_, situ_lb_);
+            ecard_->start(L, il, h_x_ + (size_t) at * e_row, m, card2, n_far, limit, gelu_, situ_beta_, situ_lb_,
+                          nullptr, nullptr, 0, rwht128_weights_);
             stats_.gpu_experts += n_far;
         }
 #endif
@@ -21062,7 +21063,14 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
                 if (situ_beta_ > 0) situ_rows(g_, h_, n_ff_exp_, m, situ_beta_, situ_lb_, st_, nullptr, &es);
                 else if (gelu_) geglu_rows(g_, h_, n_ff_exp_, m, st_, &es);
                 else swiglu_clamp_rows(g_, h_, n_ff_exp_, m, limit, st_, &es);
-                kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_, m, st_);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+                if (rwht128_weights_) {
+                    ink_famelos_rwht128(h_, q8_, m * (n_ff_exp_ / 128), st_);
+                } else
+#endif
+                {
+                    kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_, m, st_);
+                }
                 if (!(m > 1 && kernels::native_mmvq_slots((int) L.d_type, down, m, n_ff_exp_, n_embd_, st_)))
                     for (int j = 0; j < m; ++j)
                         kernels::native_mmvq((int) L.d_type, down.w[j], down.x[j], down.y[j], n_ff_exp_, n_embd_, 1,
@@ -21151,7 +21159,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
         try {
             cpu_experts(*workers_, host, n_host, m, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
                         x, limit, gelu_, cpu, aside ? nullptr : meanwhile, any_late ? late : nullptr, &wait,
-                        situ_beta_, situ_lb_);
+                        situ_beta_, situ_lb_, false, rwht128_weights_);
         } catch (...) {
             if (aside) try {
                     aside_->finish();
@@ -21508,7 +21516,8 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
 #if !defined(STRATA_GPU_METAL)
     const int n_far = (int) card2.size();
     if (n_far > 0) {
-        ecard_->start(L, il, h_x_, n, card2.data(), n_far, limit, gelu_, situ_beta_, situ_lb_);
+        ecard_->start(L, il, h_x_, n, card2.data(), n_far, limit, gelu_, situ_beta_, situ_lb_, nullptr, nullptr, 0,
+                      rwht128_weights_);
         stats_.gpu_experts += n_far;
     }
 #endif
@@ -21566,7 +21575,14 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
             if (situ_beta_ > 0) situ_rows(g_, h_, n_ff_exp_, m, situ_beta_, situ_lb_, st_, nullptr, &es);
             else if (gelu_) geglu_rows(g_, h_, n_ff_exp_, m, st_, &es);
             else swiglu_clamp_rows(g_, h_, n_ff_exp_, m, limit, st_, &es);
-            kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_, m, st_);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+            if (rwht128_weights_) {
+                ink_famelos_rwht128(h_, q8_, m * (n_ff_exp_ / 128), st_);
+            } else
+#endif
+            {
+                kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_, m, st_);
+            }
             if (!(m > 1 && kernels::native_mmvq_slots((int) L.d_type, down, m, n_ff_exp_, n_embd_, st_)))
                 for (int j = 0; j < m; ++j)
                     kernels::native_mmvq((int) L.d_type, down.w[j], down.x[j], down.y[j], n_ff_exp_, n_embd_, 1, st_);
@@ -21624,7 +21640,7 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
         try {
             cpu_experts(*workers_, host_imm.data(), n_imm, n, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_,
                         n_ff_exp_, h_x_, limit, gelu_, h_cpu_, aside ? nullptr : meanwhile,
-                        any_late ? late.data() : nullptr, &wait, situ_beta_, situ_lb_);
+                        any_late ? late.data() : nullptr, &wait, situ_beta_, situ_lb_, false, rwht128_weights_);
         } catch (...) {
             if (aside) try {
                     aside_->finish();
@@ -21696,7 +21712,7 @@ bool Engine::moe_defer(Layer& L, int il, int n, bool allow_defer_cur, DeferState
             cpu_experts(*workers_, pending.jobs.data(), (int) pending.jobs.size(), pending.rows, pending.gu_type,
                         pending.u_type, pending.d_type, n_embd_, n_ff_exp_, pending.x_copy.data(), pending.limit,
                         gelu_, out_buf, nullptr, any_late ? pending.late.data() : nullptr,
-                        any_late ? &pending.wait : nullptr, situ_beta_, situ_lb_);
+                        any_late ? &pending.wait : nullptr, situ_beta_, situ_lb_, false, rwht128_weights_);
             pending.cpu_ms = ms_since(ts);
         };
         pending.active = true;
@@ -22014,7 +22030,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
 #endif
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
     bool fused_done = false;
-    if (L.mxfp8_slots && !(situ_beta_ > 0) && n >= 1 && n <= 16 && mxfp8_dec_x_ && mxfp8_dec_h_) {
+    if (L.mxfp8_slots && !(situ_beta_ > 0) && !rwht128_weights_ && n >= 1 && n <= 16 && mxfp8_dec_x_ && mxfp8_dec_h_) {
 #if defined(STRATA_POLY_HIP_F16_WMMA)
         flush_hip_sh_side();
 #endif
@@ -22063,7 +22079,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     const int hip_moe_card_wmma_min = in_step_ ? 12 : 24;
     if (!fused_done && n >= hip_moe_card_wmma_min && n <= 64 &&
         all_cached() && !bell_ && !prompt_lent_ && !work_lent_ && !L.mixed() && !gelu_ && situ_beta_ <= 0.f &&
-        L.h_s_gate.empty() && L.h_s_up.empty() && d_grp_ != nullptr && mqx_ != nullptr && hx_ != nullptr &&
+        !rwht128_weights_ && L.h_s_gate.empty() && L.h_s_up.empty() && d_grp_ != nullptr && mqx_ != nullptr && hx_ != nullptr &&
         rr <= kPolyMoeMaxGroupSlots && (size_t) n * (size_t) n_embd_ * sizeof(uint16_t) <= mqx_bytes_ &&
         hip_f16_wmma_moe_pair_takes((int) L.gu_type, n_embd_) &&
         hip_f16_wmma_moe_down_takes((int) L.d_type, n_ff_exp_)) {
@@ -22097,7 +22113,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
     }
 #endif
     if (!fused_done && moe_nvfp4_sm120_enabled() && !rings && !L.mixed() && !(situ_beta_ > 0.f) && !gelu_ &&
-        !L.mxfp8_slots &&
+        !rwht128_weights_ && !L.mxfp8_slots &&
         moe_nvfp4_sm120_supported((int) L.gu_type, (int) L.d_type, n_embd_, n_ff_exp_, n, n_used_, st_)) {
         const ExpertScales es = expert_scales(L, d_ids_);
         MoeNvfp4Sm120Args na;
@@ -22144,7 +22160,7 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         }
         defer_nvfp4_route = false;
     }
-    if (!fused_done && poly_moe_fused_enabled() && !L.mixed() && !(situ_beta_ > 0) && !gelu_ &&
+    if (!fused_done && poly_moe_fused_enabled() && !L.mixed() && !(situ_beta_ > 0) && !gelu_ && !rwht128_weights_ &&
         poly_moe_fused_supported((int) L.gu_type, (int) L.d_type, n_embd_, n_ff_exp_)) {
         const ExpertScales es = expert_scales(L, d_ids_);
         const size_t up_off = L.u_bytes ? L.gu_bytes : (L.gu_bytes / 2);
@@ -22350,12 +22366,19 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
         }
 
 #if !defined(STRATA_GPU_METAL)
-        const bool fused_swiglu_q8 = swiglu_q8_ && !(situ_beta_ > 0) && !gelu_ && (n_ff_exp_ % 32 == 0);
+        const bool fused_swiglu_q8 = swiglu_q8_ && !(situ_beta_ > 0) && !gelu_ && !rwht128_weights_ && (n_ff_exp_ % 32 == 0);
 #endif
         // SiTU's rows come out quantized too (situ_rows()), the bytes native_quantize_q8_1() gives them
         if (situ_beta_ > 0) {
 #if defined(STRATA_GPU_METAL)
             situ_rows(g_, nullptr, n_ff_exp_, rr, situ_beta_, situ_lb_, st_, q8_, &es);
+#elif !defined(STRATA_GPU_SYCL)
+            if (rwht128_weights_) {
+                situ_rows(g_, h_, n_ff_exp_, rr, situ_beta_, situ_lb_, st_, nullptr, &es);
+                ink_famelos_rwht128(h_, q8_, rr * (n_ff_exp_ / 128), st_);
+            } else {
+                situ_rows(g_, h_, n_ff_exp_, rr, situ_beta_, situ_lb_, st_, q8_, &es);
+            }
 #else
             situ_rows(g_, h_, n_ff_exp_, rr, situ_beta_, situ_lb_, st_, q8_, &es);
 #endif
@@ -22384,7 +22407,13 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
 #if defined(STRATA_GPU_METAL)
     else if (rings_metal) expert_weights(d_wts_, nullptr, mmvq_ids, rr, st_);
 #endif
-    if (!fused_q8) kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_ * rr, 1, st_);   // the rows back to back, as one vector
+    if (!fused_q8) {
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(h_, q8_, rr * (n_ff_exp_ / 128), st_);
+        else
+#endif
+        kernels::native_quantize_q8_1(h_, q8_, n_ff_exp_ * rr, 1, st_);   // the rows back to back, as one vector
+    }
     const kernels::MmvqIds down{table, mmvq_ids, L.gu2(), q8_, kernels::native_q8_1_bytes(n_ff_exp_), 1, d_,
                                 (size_t) n_embd_, lane_slots_, grp, grp != nullptr};
 #if defined(STRATA_GPU_METAL)
@@ -22747,7 +22776,8 @@ void Engine::metal_bell_serve_range(int start_slot, int end_slot) {
                 };
                 cpu_experts(*workers_, host, n_ok, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_,
                             n_ff_exp_, bx, clamp_exp_[(size_t) il], gelu_, out_buf, nullptr,
-                            any_late ? late : nullptr, any_late ? &wait : nullptr, situ_beta_, situ_lb_);
+                            any_late ? late : nullptr, any_late ? &wait : nullptr, situ_beta_, situ_lb_, false,
+                            rwht128_weights_);
                 if (pool_) pool_reads_.clear();
                 stats_.cpu_ms += ms_since(t0);
                 return true;
@@ -23109,7 +23139,7 @@ void Engine::run_cpu_experts_pool(const Layer& L, int il, CpuExpert* host, int n
     }
     cpu_experts(*workers_, host, n_host, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_, hx,
                 clamp_exp_[(size_t) il], gelu_, out, nullptr, any_late ? late : nullptr, any_late ? &wait : nullptr,
-                situ_beta_, situ_lb_);
+                situ_beta_, situ_lb_, false, rwht128_weights_);
 }
 
 void Engine::sync_st(const char* what) {
@@ -23263,11 +23293,12 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
 #if !defined(STRATA_GPU_METAL)
     if (n_far > 0 && n_host == 0) {
         ecard_->start(L, il, hx, rows, card2, n_far, clamp_exp_[(size_t) il], gelu_, situ_beta_, situ_lb_, hcpu, bell,
-                      seq);
+                      seq, rwht128_weights_);
         return true;
     }
     if (n_far > 0)
-        ecard_->start(L, il, hx, rows, card2, n_far, clamp_exp_[(size_t) il], gelu_, situ_beta_, situ_lb_);
+        ecard_->start(L, il, hx, rows, card2, n_far, clamp_exp_[(size_t) il], gelu_, situ_beta_, situ_lb_, nullptr,
+                      nullptr, 0, rwht128_weights_);
 #else
     (void) seq;
 #endif
@@ -26418,6 +26449,9 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
     const auto logits_rows = [&](int r0, int m) {
         float* lg = wlogits_ + (size_t) r0 * n_vocab_;
         output_rows(0, m, xn_);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(xn_, nullptr, m * (n_embd_ / 128), st_);
+#endif
         if (picks && !keep_logits && try_bitplane_picks(xn_, m, d_picks_ + r0)) {
             if (!picks_uma) {
                 ck(cudaMemcpyAsync(h_picks_ + r0, d_picks_ + r0, (size_t) m * sizeof(Likeliest), cudaMemcpyDeviceToHost,
@@ -27155,6 +27189,9 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
         float* lg = wlogits_ + (size_t) r0 * n_vocab_;
         hip_xn_f16_rows_ = 0;
         output_rows(0, m, xn_);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(xn_, nullptr, m * (n_embd_ / 128), st_);
+#endif
         if (picks && !keep_logits && try_bitplane_picks(xn_, m, d_picks_ + r0)) {
             ck(cudaMemcpyAsync(h_picks_ + r0, d_picks_ + r0, (size_t) m * sizeof(Likeliest), cudaMemcpyDeviceToHost,
                                cs(st_)),
@@ -28850,6 +28887,9 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
         float* lg = wlogits_ + (size_t) r0 * n_vocab_;
         hip_xn_f16_rows_ = 0;
         output_rows(0, m, xn_);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(xn_, nullptr, m * (n_embd_ / 128), st_);
+#endif
         if (picks && !keep_logits && try_bitplane_picks(xn_, m, d_picks_ + r0)) {
             ck(cudaMemcpyAsync(h_picks_ + r0, d_picks_ + r0, (size_t) m * sizeof(Likeliest), cudaMemcpyDeviceToHost,
                                cs(st_)),
@@ -29964,6 +30004,7 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
             }
             hip_xn_f16_rows_ = 0;
             output_rows(0, 1, xn_);
+            if (rwht128_weights_) ink_famelos_rwht128(xn_, nullptr, n_embd_ / 128, st_);
             if (picks && !keep_logits && try_bitplane_picks(xn_, 1, d_picks_)) {
                 ck(cudaMemcpyAsync(h_picks_, d_picks_, sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)), "logits");
             } else {
@@ -30191,6 +30232,9 @@ bool Engine::try_window_full_graph(const int32_t* tokens, int t, bool picks, boo
             float* h = draft_ && !raw_h ? hn_tail : xn_;
             hip_xn_f16_rows_ = 0;
             output_rows(0, t, h);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+            if (rwht128_weights_) ink_famelos_rwht128(h, nullptr, t * (n_embd_ / 128), st_);
+#endif
             if (picks && !keep_logits && try_bitplane_picks(h, t, d_picks_)) {
                 if (!picks_uma) {
                     ck(cudaMemcpyAsync(h_picks_, d_picks_, (size_t) t * sizeof(Likeliest), cudaMemcpyDeviceToHost,
@@ -30359,6 +30403,10 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
             }
             dbg("out_norm", n_layer_, h, n_embd_);
             if (!want_logits) return;
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+            if (rwht128_weights_)
+                ink_famelos_rwht128(h + (size_t) (m - 1) * n_embd_, out_xq ? xq_ : nullptr, n_embd_ / 128, st_);
+#endif
             if (picks && !keep_logits && try_bitplane_picks(h + (size_t) (m - 1) * n_embd_, 1, d_picks_)) {
                 if (!uma_picks)
                     ck(cudaMemcpyAsync(h_picks_, d_picks_, sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)), "logits");
@@ -30458,6 +30506,9 @@ void Engine::eval_all_logits(const int32_t* tokens, int n,
     const int slice_cap = std::max(1, std::min(wlogits_rows_, 32));
     for (int off = 0; off < n; off += slice_cap) {
         const int m = std::min(slice_cap, n - off);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(h + (size_t) off * (size_t) n_embd_, nullptr, m * (n_embd_ / 128), st_);
+#endif
         lin(output_, h + (size_t) off * (size_t) n_embd_, wlogits_, m);
         finish_logits(wlogits_, m);
         ck(cudaMemcpyAsync(h_wlogits_, wlogits_, (size_t) m * (size_t) n_vocab_ * sizeof(float),
@@ -33785,6 +33836,9 @@ void Engine::window(const int32_t* tokens, int t, const PolyTreeSpec* tree, cons
     float* h = draft_ && !raw_h ? hn_tail : xn_;
     hip_xn_f16_rows_ = 0;
     output_rows(0, t, h);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (rwht128_weights_) ink_famelos_rwht128(h, nullptr, t * (n_embd_ / 128), st_);
+#endif
     if (picks && !keep_logits && try_bitplane_picks(h, t, d_picks_)) {
 #if defined(STRATA_GPU_METAL)
         if (!(metal_zero_blit_picks() && gpu::host_view(d_picks_)))
@@ -34022,6 +34076,9 @@ void Engine::burst_window(const int32_t* tokens, int t, bool picks,
     float* const h = draft_ && !raw_h ? hn_tail : xn_;
     hip_xn_f16_rows_ = 0;
     output_rows(0, t, h);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (rwht128_weights_) ink_famelos_rwht128(h, nullptr, t * (n_embd_ / 128), st_);
+#endif
 
     const bool use_picks = picks && d_picks_ != nullptr;
     if (use_picks && !keep_logits && t <= std::min(d_picks_rows_, 16) && try_bitplane_picks(h, t, d_picks_)) {

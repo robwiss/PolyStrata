@@ -12,6 +12,7 @@
 #include "strata/poly/cold_budget.hpp"
 #include "strata/poly/kernels.hpp"
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+#include "inkling2_kernels.hpp"
 #include "moe_mxfp8.hpp"
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include "moe_iq3s_tc.hpp"
@@ -1041,8 +1042,8 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     const int64_t ff = n_ff_exp_, ff2 = 2 * ff;
     // swiglu's rows quantized for down as they are made, where down takes them as int8 (the same numbers, and
     // neither the floats between the two kernels nor a launch: a 2,048-token batch of LFM2.5 writes and reads 50 MB)
-    const bool fused = !gelu_ && situ_beta_ <= 0 && !guard && Mmq::int8(dt, ff);
-    const bool nvfp4_fuse_on = nvfp4_swiglu_fuse_enabled();
+    const bool fused = !gelu_ && situ_beta_ <= 0 && !guard && !rwht128_weights_ && Mmq::int8(dt, ff);
+    const bool nvfp4_fuse_on = !rwht128_weights_ && nvfp4_swiglu_fuse_enabled();
     const bool nvfp4_down = nvfp4_fuse_on && !guard && Mmq::nvfp4(dt, ff);
     // A mixed layer multiplies gate and up apart, n_ff rows each, up's into the second half of a row: its rows
     // quantized for up's type too, since quantize() writes them for the matrix type they meet.
@@ -1145,7 +1146,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
     }
 #if defined(STRATA_POLY_HIP_F16_WMMA)
     bool f16_moe = by_at && d_f16_tiles_ && n_cpu == 0 && prefill_pruned == 0 && rg == rc && rc > 0 &&
-                   !L.mixed() && !gelu_ && situ_beta_ <= 0 && !es.gate && !es.up && !es.ids &&
+                   !L.mixed() && !gelu_ && situ_beta_ <= 0 && !rwht128_weights_ && !es.gate && !es.up && !es.ids &&
                    hip_f16_wmma_moe_pair_takes(gt, n_embd_) && hip_f16_wmma_moe_down_takes(dt, (int) ff) &&
                    (size_t) n * (size_t) n_embd_ * sizeof(uint16_t) <= Mmq::q8_bytes((int64_t) rr, n_embd_);
     int n_f16_tiles = 0;
@@ -1216,7 +1217,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
         const bool mxfp8_cached =
             L.mxfp8_slots && n_cached > 0 && n_cached <= moe_mxfp8::kMaxExperts && !(situ_beta_ > 0) &&
-            mxfp8_blk_off_ != nullptr && mxfp8_blobs_ != nullptr && h_mxfp8_blobs_ != nullptr;
+            !rwht128_weights_ && mxfp8_blk_off_ != nullptr && mxfp8_blobs_ != nullptr && h_mxfp8_blobs_ != nullptr;
         if (mxfp8_cached) {
             for (int g = 0; g < n_cached; ++g)
                 h_mxfp8_blobs_[g] = (unsigned long long) (uintptr_t) L.slot[(size_t) group_[(size_t) g]];
@@ -1400,7 +1401,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                 // Fused SwiGLU + clamp -> NVFP4-x2 activation quantization directly into mq2_ (skips hx_ round-trip).
             } else {
                 bool act_half = false;
-                if (!guard) {
+                if (!guard && !rwht128_weights_) {
                     if (situ_beta_ > 0) act_half = situ_half_rows(gu_, mq2_, n_ff_exp_, rc, situ_beta_, situ_lb_, st_, &es);
                     else if (gelu_) act_half = geglu_half_rows(gu_, mq2_, n_ff_exp_, rc, st_, &es);
                     else act_half = swiglu_clamp_half_rows(gu_, mq2_, n_ff_exp_, rc, limit, st_, &es);
@@ -1409,6 +1410,9 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                     if (situ_beta_ > 0) situ_rows(gu_, hx_, n_ff_exp_, rc, situ_beta_, situ_lb_, st_, nullptr, &es);
                     else if (gelu_) geglu_rows(gu_, hx_, n_ff_exp_, rc, st_, &es);
                     else swiglu_clamp_rows(gu_, hx_, n_ff_exp_, rc, limit, st_, &es);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+                    if (rwht128_weights_) ink_famelos_rwht128(hx_, nullptr, rc * (n_ff_exp_ / 128), st_);
+#endif
                     if (guard) guard_half_sums(hx_, ff, n_ff_exp_, rc, hf_, st_);
                     Mmq::quantize(hx_, nullptr, mq2_, dt, ff, ff, rc, st_);
                 }
@@ -1769,7 +1773,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                 // Fused SwiGLU + clamp -> NVFP4-x2 activation quantization directly into mq2_ (skips hx_ round-trip).
             } else {
                 bool act_half = false;
-                if (!guard) {
+                if (!guard && !rwht128_weights_) {
                     if (situ_beta_ > 0)
                         act_half = situ_half_rows(gu_ + (size_t) r0 * ff2, mq2_, n_ff_exp_, rows, situ_beta_, situ_lb_, st_, &er);
                     else if (gelu_)
@@ -1783,6 +1787,9 @@ void Engine::moe_rows(Layer& L, int il, int n) {
                                   &er);
                     else if (gelu_) geglu_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, st_, &er);
                     else swiglu_clamp_rows(gu_ + (size_t) r0 * ff2, hx_ + (size_t) r0 * ff, n_ff_exp_, rows, limit, st_, &er);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+                    if (rwht128_weights_) ink_famelos_rwht128(hx_ + (size_t) r0 * ff, nullptr, rows * (n_ff_exp_ / 128), st_);
+#endif
                     if (guard) guard_half_sums(hx_ + (size_t) r0 * ff, ff, n_ff_exp_, rows, hf_ + r0, st_);
                     Mmq::quantize(hx_ + (size_t) r0 * ff, nullptr, mq2_, dt, ff, ff, rows, st_);
                 }
@@ -1918,7 +1925,7 @@ void Engine::moe_rows(Layer& L, int il, int n) {
             done = Clock::now();
         });
         cpu_experts(*workers_, host_.data(), (int) host_.size(), n, gt, ut, dt, n_embd_, n_ff_exp_, h_x_, limit, gelu_,
-                    h_cpu_, nullptr, nullptr, nullptr, situ_beta_, situ_lb_);
+                    h_cpu_, nullptr, nullptr, nullptr, situ_beta_, situ_lb_, false, rwht128_weights_);
         const double cpu = ms_since(start);
         behind.wait();
         const double gpu = std::chrono::duration<double, std::milli>(done - start).count();
