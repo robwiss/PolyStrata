@@ -55449,7 +55449,7 @@
    "last_date": "2026-12-10",
    "status": "default",
    "owner": "poly",
-   "note": "[reviewed] the host mirror of the experts outside VRAM that the card reads (CUDA, unified addressing), on where it applies unless =0; on Windows off unless =1 or --lock-experts; auto-set to 0 on verified sm120-8g-wddm-32g under STRATA_CUDA_AUTOTUNE (engine/src/poly/engine.cpp:5100)",
+   "note": "[reviewed] the host mirror of the experts outside VRAM that the card reads (CUDA, unified addressing), on where it applies unless =0; on Windows auto-enabled via STRATA_POLY_WIN_DIRECT when headroom allows, or via =1, --lock-experts, or --mirror-mib / STRATA_POLY_MIRROR_MIB; auto-set to 0 on verified sm120-8g-wddm-32g under STRATA_CUDA_AUTOTUNE (engine/src/poly/engine_mirror_stage.cpp:1112)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -55492,6 +55492,34 @@
    "status": "rollback",
    "owner": "poly",
    "note": "0 leaves the cached experts that a prompt's buffers send out of the cache without a pinned copy, as before build_mirror() gave them one (Engine::build_mirror()); on, a prompt stages them by the card's copy, not a host copy from the mapped file, for about the RAM the prompt takes VRAM",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POLY_MIRROR_MIB",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/poly/engine.cpp",
+     "line": 1553,
+     "backend": "cuda",
+     "fn": "env_nonempty_str"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "poly",
+   "note": "bounded pinned host mirror cap in MiB for the hottest experts outside VRAM (0 = default mirror behavior; overrides --mirror-mib; STRATA_POLY_MIRROR=0 still disables the mirror; avoids full-mirror RAM pressure including on Windows; disables card_far when partial) (engine/src/poly/engine.cpp:1553)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -61119,7 +61147,7 @@
    "last_date": "2026-11-25",
    "status": "default",
    "owner": "prefill",
-   "note": "[auto] on by default for some GPU architectures only (sm_121 src/core/nv_defaults.cpp:67=w4a4); opt-in elsewhere; the variable overrides it",
+   "note": "[auto] on by default for some GPU architectures (sm_121/gfx12 w4a4; sm_120 w4a4x2 and Ampere/Ada sm_80..89 w4a8 in strata-poly mmq_own.cu; RDNA2-4 i8_mma on HIP); set fp16/0 to roll back to halves or w4a8 to force int8",
    "retire_after": "",
    "retired_in": ""
   },

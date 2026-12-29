@@ -856,8 +856,10 @@ void Engine::build_mirror() {
 #if defined(STRATA_GPU_METAL) || defined(STRATA_USE_HIP)
     return;
 #else
+    const int cap_mib = resolve_mirror_mib(opt_.mirror_mib);
+    const bool want_bounded = cap_mib > 0;
 #if !defined(STRATA_GPU_SYCL)
-    if (bulk_pin_mirror_enabled()) {
+    if (!want_bounded && bulk_pin_mirror_enabled()) {
         int unified = 0;
         cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device_);
         const bool bounded_pool_ram =
@@ -1113,14 +1115,23 @@ void Engine::build_mirror() {
         (asked_set && asked[0] == '0')
 #if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
-        || (!asked_set && cuda_detail::active_cuda_tier_defaults().win_mirror_default == 0)
+        || (!asked_set && !want_bounded && cuda_detail::active_cuda_tier_defaults().win_mirror_default == 0)
 #endif
         ;
     int unified = 0;   // the card reads host memory at the host's addresses (the gather)
     cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device_);
     if (mirror_off || !unified || opt_.ram_experts_mib != -1 || pool_ || !mmq_ || !stage_ ||
         all_cached() || split_ || n_trade_ < 1 ||
-        (cold_lut_active() && !(asked && asked[0] == '1') && (cold_lut_mapped_ || !opt_.lock_experts))) {
+        (cold_lut_active() && !(asked && asked[0] == '1') && !want_bounded && (cold_lut_mapped_ || !opt_.lock_experts))) {
+        if (want_bounded && !all_cached()) {
+            const char* why = (asked_set && asked[0] == '0')            ? "STRATA_POLY_MIRROR=0"
+                            : !unified                                  ? "no unified addressing"
+                            : (opt_.ram_experts_mib != -1 || pool_)     ? "RAM expert budget/pool active"
+                            : split_                                    ? "layer split active"
+                            : (!mmq_ || !stage_)                        ? "GPU prompt staging inactive"
+                                                                        : "not applicable in this setup";
+            std::fprintf(stderr, "strata-poly: --mirror-mib %d: skipped (%s)\n", cap_mib, why);
+        }
         if (opt_.lock_experts && !all_cached() && !bounded_pinned_ && !cold_lut_active())
             std::fprintf(stderr, "strata-poly: --lock-experts: no pinned copy of the experts outside VRAM in this setup, "
                                  "so their pages in the model file are locked\n");
@@ -1129,10 +1140,10 @@ void Engine::build_mirror() {
 #ifdef _WIN32
     const bool win_direct = should_win_direct_mirror();
     // On Windows, auto-enable cache-less IOCP pinned mirror when host RAM headroom allows (>= expert_bytes + 2 GiB),
-    // with STRATA_POLY_WIN_DIRECT=0 rolling back 100% to mapped files.
-    if (!(asked && asked[0] == '1') && !opt_.lock_experts && !win_direct) {
+    // with STRATA_POLY_WIN_DIRECT=0 rolling back 100% to mapped files, and --mirror-mib N capping the mirror size.
+    if (!(asked && asked[0] == '1') && !opt_.lock_experts && !win_direct && !want_bounded) {
         std::fprintf(stderr, "strata-poly: the experts outside VRAM stay in the mapped files: no pinned copy of them on "
-                             "Windows (STRATA_POLY_MIRROR=1 or STRATA_POLY_WIN_DIRECT=1 makes one)\n");
+                             "Windows (STRATA_POLY_MIRROR=1, STRATA_POLY_WIN_DIRECT=1, or --mirror-mib N makes one)\n");
         return;
     }
 #else
@@ -1214,13 +1225,85 @@ void Engine::build_mirror() {
         }
     };
     count_total();
+    bool mirror_partial = false;
+    bool spares_capped = false;
+    size_t total_cold = 0;
+    if (want_bounded) {
+        const size_t cap_bytes = mirror_mib_to_bytes(cap_mib);
+        if (total > cap_bytes) {
+            for (size_t c = 0; c < (size_t) n_trade_; ++c) {
+                want[c].resize(want[c].size() - added[c]);
+                added[c] = 0;
+            }
+            count_total();
+        }
+        if (total > cap_bytes) {
+            // Prioritize hottest cold experts across all classes up to cap_bytes
+            struct Ranked {
+                size_t c;
+                int il, e;
+                size_t bytes;
+                double score;
+            };
+            std::vector<Ranked> all_cold;
+            size_t spare_bytes = 0;
+            for (size_t c = 0; c < (size_t) n_trade_; ++c) {
+                if (!stride[c]) continue;
+                spares[c] = cached[c] ? std::min<size_t>(spares[c], 4) : 0;
+                spare_bytes += spares[c] * stride[c];
+                for (const Want& w : want[c]) {
+                    const size_t idx = (size_t) w.il * ne + (size_t) w.e;
+                    const double score = ((double) ((prior_.empty() ? 0 : prior_[idx]) + use_[idx]) + 1.0) / (double) stride[c];
+                    all_cold.push_back({c, w.il, w.e, stride[c], score});
+                }
+                want[c].clear();
+            }
+            total_cold = all_cold.size();
+            std::stable_sort(all_cold.begin(), all_cold.end(),
+                             [](const Ranked& a, const Ranked& b) { return a.score > b.score; });
+            if (spare_bytes >= cap_bytes) {
+                spare_bytes = 0;
+                for (size_t c = 0; c < (size_t) n_trade_; ++c) spares[c] = 0;
+            }
+            size_t used = spare_bytes, picked = 0;
+            for (const Ranked& r : all_cold) {
+                if (r.bytes > cap_bytes - used) continue;
+                want[r.c].push_back({r.il, r.e});
+                used += r.bytes;
+                ++picked;
+            }
+            if (picked == 0 && spare_bytes > 0) {
+                spare_bytes = 0;
+                for (size_t c = 0; c < (size_t) n_trade_; ++c) spares[c] = 0;
+                used = 0;
+                for (const Ranked& r : all_cold) {
+                    if (r.bytes > cap_bytes - used) continue;
+                    want[r.c].push_back({r.il, r.e});
+                    used += r.bytes;
+                    ++picked;
+                }
+            }
+            if (picked == 0) {
+                std::fprintf(stderr, "strata-poly: --mirror-mib %d: too small to hold any expert outside VRAM: "
+                                     "no pinned copy%s\n", cap_mib,
+                             opt_.lock_experts ? " (--lock-experts locks their pages in the model file)" : "");
+                return;
+            }
+            total = used;
+            spares_capped = true;
+            mirror_partial = picked < total_cold;
+        }
+    }
     const size_t kHeadroom = std::max(size_t(4) << 30, (size_t) host_min_free_bytes_);   // as the RAM budget's (load())
     size_t avail = ram_available();
 #ifdef _WIN32
     if (avail && !win_direct) avail -= std::min(avail, cached_file_bytes());   // as the budget counts them (load())
 #endif
-    if (avail && total + kHeadroom > avail) {   // the copies of the experts that leave for the prompt do not fit: without them, as before
-        for (size_t c = 0; c < (size_t) n_trade_; ++c) want[c].resize(want[c].size() - added[c]);
+    if (!spares_capped && avail && total + kHeadroom > avail) {   // the copies of the experts that leave for the prompt do not fit: without them, as before
+        for (size_t c = 0; c < (size_t) n_trade_; ++c) {
+            want[c].resize(want[c].size() - added[c]);
+            added[c] = 0;
+        }
         count_total();
     }
     if (!avail || total + kHeadroom > avail) {
@@ -1286,10 +1369,21 @@ void Engine::build_mirror() {
     DirectReadStats dir_stats{};
     bool used_direct_io = false;
     if (use_direct_batch) {
-        // Drop mapped cold-expert pages first so unbuffered reads never double-charge working set / standby cache.
-        for (const Layer& L : layers_)
-            if (L.moe_cache && !L.exp_owned_mem)
-                expert_runs(L, n_expert_, [&](int e) { return !L.slot[(size_t) e]; }, drop_pages);
+        // Drop mapped pages for mirrored cold experts first so unbuffered reads never double-charge working set /
+        // standby cache; for a partial mirror, leave unmirrored cold experts mapped in the file cache.
+        if (!mirror_partial) {
+            for (const Layer& L : layers_)
+                if (L.moe_cache && !L.exp_owned_mem)
+                    expert_runs(L, n_expert_, [&](int e) { return !L.slot[(size_t) e]; }, drop_pages);
+        } else {
+            std::vector<uint8_t> in_want(layers_.size() * ne, 0);
+            for (const auto& wv : want)
+                for (const Want& w : wv) in_want[(size_t) w.il * ne + (size_t) w.e] = 1;
+            for (size_t il = 0; il < layers_.size(); ++il)
+                if (layers_[il].moe_cache && !layers_[il].exp_owned_mem)
+                    expert_runs(layers_[il], n_expert_,
+                                [&](int e) { return in_want[il * ne + (size_t) e] != 0; }, drop_pages);
+        }
         // 1) Allocate mirror blocks in parallel across workers.
         workers_->run((int) pieces.size(), [&](int k) {
             const Piece& p = pieces[(size_t) k];
@@ -1444,16 +1538,40 @@ void Engine::build_mirror() {
             }
         }
     }
-    // the mapping's pages of every routed expert leave the working set: the mirror has the ones outside VRAM
-    for (const Layer& L : layers_)
-        if (L.moe_cache && !L.exp_owned_mem) expert_bytes(L, 0, n_expert_, drop_pages);
+    // the mapping's pages of experts now in VRAM or in the mirror leave the working set; for a partial mirror,
+    // unmirrored cold experts stay mapped in the file cache
+    if (!mirror_partial) {
+        for (const Layer& L : layers_)
+            if (L.moe_cache && !L.exp_owned_mem) expert_bytes(L, 0, n_expert_, drop_pages);
+    } else {
+        for (size_t il = 0; il < layers_.size(); ++il)
+            if (layers_[il].moe_cache && !layers_[il].exp_owned_mem)
+                expert_runs(layers_[il], n_expert_,
+                            [&](int e) { return layers_[il].slot[(size_t) e] != nullptr || table[il * ne + (size_t) e] != nullptr; },
+                            drop_pages);
+    }
     mirror_blocks_ = std::move(got);
     mirror_of_ = std::move(table);
     mirror_spare_ = std::move(spare);
     mirror_stride_ = std::move(stride);
     mirror_registered_ = same != 0;
     win_direct_mirror_ = win_direct && used_direct_io;
-    if (used_direct_io) {
+    mirror_bounded_ = want_bounded;
+    if (mirror_partial) {
+        if (used_direct_io) {
+            std::fprintf(stderr,
+                         "strata-poly: bounded pinned host mirror: %zu of %zu experts outside VRAM in %.1f / %d MiB "
+                         "in %.1f s (partial; card_far disabled; direct I/O %s, direct=%.1f MiB, bounce=%.1f MiB)\n",
+                         n, total_cold, (double) total / (1 << 20), cap_mib, ms_since(t0) / 1000.0,
+                         dir_stats.unbuffered ? "cache-less" : "buffered", (double) dir_stats.direct_bytes / (1 << 20),
+                         (double) dir_stats.bounce_bytes / (1 << 20));
+        } else {
+            std::fprintf(stderr,
+                         "strata-poly: bounded pinned host mirror: %zu of %zu experts outside VRAM in %.1f / %d MiB "
+                         "in %.1f s (partial; card_far disabled)\n",
+                         n, total_cold, (double) total / (1 << 20), cap_mib, ms_since(t0) / 1000.0);
+        }
+    } else if (used_direct_io) {
         std::fprintf(stderr,
                      "strata-poly: the %zu experts outside VRAM in %.1f GiB of pinned memory in %.1f s "
                      "(direct I/O %s, direct=%.1f MiB, bounce=%.1f MiB)\n",
@@ -1465,12 +1583,23 @@ void Engine::build_mirror() {
                      (double) total / (1 << 30), ms_since(t0) / 1000.0);
     }
     if (opt_.lock_experts) {
-        std::fprintf(stderr, "strata-poly: --lock-experts: copied the %zu experts outside VRAM into %.1f GiB of RAM and "
-                             "locked all of it: pinned for the card, which the system does not page out%s; one that "
-                             "leaves VRAM later is copied in too, from the model file, between requests\n",
-                     n, (double) total / (1 << 30), memlock_note().c_str());
-        lock_asked_.assign(layers_.size() * ne, 0);
-        lock_thread_ = std::thread([this] { lock_loop(); });
+        if (want_bounded) {
+            if (mirror_partial)
+                std::fprintf(stderr, "strata-poly: --lock-experts: pinned %zu of %zu experts outside VRAM in %.1f / %d MiB "
+                                     "(capped by --mirror-mib%s; unmirrored experts stay in the model file)\n",
+                             n, total_cold, (double) total / (1 << 20), cap_mib, memlock_note().c_str());
+            else
+                std::fprintf(stderr, "strata-poly: --lock-experts: pinned all %zu experts outside VRAM in %.1f / %d MiB "
+                                     "(capped by --mirror-mib%s; experts evicted later stay within the cap)\n",
+                             n, (double) total / (1 << 20), cap_mib, memlock_note().c_str());
+        } else {
+            std::fprintf(stderr, "strata-poly: --lock-experts: copied the %zu experts outside VRAM into %.1f GiB of RAM and "
+                                 "locked all of it: pinned for the card, which the system does not page out%s; one that "
+                                 "leaves VRAM later is copied in too, from the model file, between requests\n",
+                         n, (double) total / (1 << 30), memlock_note().c_str());
+            lock_asked_.assign(layers_.size() * ne, 0);
+            lock_thread_ = std::thread([this] { lock_loop(); });
+        }
     }
 
     // card_far_: an answer's few tokens route on the card as with every expert cached, and the card copies the
@@ -1486,7 +1615,7 @@ void Engine::build_mirror() {
     // 97% of the profile's picks cached, where the card wrote 10-25% slower, and to the card with 99%, where it wrote
     // as fast or faster.  STRATA_POLY_CARD_FAR=1 takes the card, any other value the host.
     ahead_stride_ = (slot_max_ + 4095) / 4096 * 4096;
-    {
+    if (!mirror_partial) {
         double far_bytes = 0;   // a token's, by the profile
         int moe_layers = 0, il_moe = -1;
         size_t bytes = 0;       // a far_pull() of the measure's: the largest slot's

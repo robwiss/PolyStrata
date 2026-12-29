@@ -31,7 +31,8 @@
 // On an RTX 50 card (STRATA_PREFILL_NVFP4 unset or w4a4x2): an NVFP4 matrix with rows of a multiple of 128 values goes to the
 // block-scaled FP4 tensor cores instead, the activations two FP4 terms under a float a row (nvfp4_x2.hpp, about 8
 // bits against a half's 11), its products straight to dst's rows and its rows read by index as the int8 ones are.
-// NVFP4 takes the int8 kernel only with STRATA_PREFILL_NVFP4=w4a8 (nvfp4_w4a8()), on any card that has it.
+// On Ampere and Ada (sm_80..89, STRATA_PREFILL_NVFP4 unset): NVFP4 takes the int8 kernel by default (nvfp4_w4a8());
+// STRATA_PREFILL_NVFP4=fp16 (or 0) returns to the halves, and STRATA_PREFILL_NVFP4=w4a8 forces int8 on any card that has it.
 //
 // HIP on RDNA2 / RDNA3 / RDNA4: the int8 kernel too, NVFP4 included, as on Ampere (--no-prompt-int8 and STRATA_PF_I8MMA=0 turn it off).
 #include "mmq.hpp"
@@ -269,16 +270,23 @@ __global__ void finish_rows(const float* __restrict__ y, int64_t ldy, const int3
     for (int c = threadIdx.x; c < cols; c += blockDim.x) out[c] = src[c] * b;
 }
 
-// STRATA_PREFILL_NVFP4=w4a8: an NVFP4 matrix goes to the int8 kernel where the card has it, its weights exact as int8
-// codes times a float a 16 values and the activations int8 with a scale per 32 values, as every other type there (and
-// as llama.cpp's NVFP4 tiles take them off RTX 50).  Otherwise NVFP4 keeps the halves (and RTX 50 its FP4 products):
-// the int8 activations keep about 8 bits of a value where the halves keep 11.
+// NVFP4 on the int8 kernel: its weights exact as int8 codes times a float a 16 values and the activations int8 with a
+// scale per 32 values, as every other type there (and as llama.cpp's NVFP4 tiles take them off RTX 50).  Default on
+// Ampere and Ada (sm_80..89) when STRATA_PREFILL_NVFP4 is unset; STRATA_PREFILL_NVFP4=w4a8 forces it on any card that
+// has the int8 kernel, and any other value (fp16, 0, off) rolls back to the halves (while RTX 50 keeps its FP4
+// products when unset).
 bool nvfp4_w4a8() {
-    static const bool asked = [] {
+    static const int mode = [] {
         const char* v = env::env_nonempty_str("STRATA_PREFILL_NVFP4");
-        return v && std::strcmp(v, "w4a8") == 0;
+        if (!v) return -1;
+        return std::strcmp(v, "w4a8") == 0 ? 1 : 0;
     }();
-    return asked;
+    if (mode >= 0) return mode == 1;
+#ifndef STRATA_MMQ_OWN_HIP
+    return card().major == 8;   // Ampere / Ada: default NVFP4 prompt prefill to i8_mma (w4a8)
+#else
+    return false;
+#endif
 }
 
 #ifdef STRATA_MMQ_OWN_HIP

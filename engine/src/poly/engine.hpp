@@ -268,6 +268,8 @@ struct Options {
     bool lock_experts = false;    ///< the experts outside VRAM kept in RAM, so the system cannot give it to another
                                   ///< program: copied into the pinned mirror (Engine::build_mirror()), or where there
                                   ///< is none, their pages in the file locked (Linux: up to ulimit -l)
+    int mirror_mib = 0;           ///< bounded pinned host mirror cap in MiB (--mirror-mib, STRATA_POLY_MIRROR_MIB);
+                                  ///< 0: default mirror behavior
     bool cold_lut = false;        ///< repack RAM-resident cold experts to T-MAC bit-plane LUT format (--cold-lut)
     std::string cold_lut_cache;   ///< empty uses STRATA_COLD_LUT_CACHE, then auto; or off / a sidecar file path
     bool cold_q2_lut = false;     ///< quantize and repack RAM-resident cold experts to 2-bit T-MAC LUT (--cold-q2-lut)
@@ -2905,7 +2907,7 @@ protected:
     /// experts the next long read takes from the cache again (widen_stage(), take_prompt()), which then go with no copy
     /// back from the card: given back, the copies held every 4,833-token read of Qwen3.6 UD-Q3_K_M on a 4090 2-3%
     /// under the default's.
-    bool refills_mirror() const { return opt_.lock_experts; }
+    bool refills_mirror() const { return opt_.lock_experts && !mirror_bounded_; }
     void mirror_give(int il, int e);          ///< the expert is on the card: its slot is a spare again
     void mirror_keep(int il, int e, const uint8_t* vram);   ///< the expert leaves the card: its slot copied back
     GatherPiece* gather_slot();
@@ -3480,6 +3482,7 @@ protected:
     std::vector<std::vector<uint8_t*>> mirror_spare_;   ///< per trade class: free slots
     std::vector<size_t> mirror_stride_;             ///< per trade class: a slot's bytes
     bool mirror_registered_ = false;                ///< the pieces are cudaHostRegister()'s, not cudaMallocHost()'s
+    bool mirror_bounded_ = false;                   ///< bounded by --mirror-mib / STRATA_POLY_MIRROR_MIB (never grows past cap)
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
     BulkPinMirror bulk_pin_;                        ///< opt-in immutable contiguous-plane bulk pinned mirror
     std::vector<BulkPinDmaRun> bulk_pin_gu_runs_;   ///< reusable coalesced [gu] DMA runs for stage()

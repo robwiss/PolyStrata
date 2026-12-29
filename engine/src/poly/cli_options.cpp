@@ -356,6 +356,9 @@ void usage() {
                  "  --lock-experts         keep the experts outside VRAM in RAM, so the system cannot give it to other\n"
                  "                         programs: with --ram-experts-mib N, pins up to N MiB (clamped to safe RAM)\n"
                  "                         into --cold-lut / pool; else pins into pinned memory or locked file pages\n"
+                 "  --mirror-mib N         bounded pinned host mirror for the hottest experts outside VRAM, capped at\n"
+                 "                         N MiB (0 = default mirror behavior; also STRATA_POLY_MIRROR_MIB; avoids\n"
+                 "                         full-mirror RAM pressure, including on Windows)\n"
                  "  --cold-lut-cache MODE  auto caches beside the GGUF (default), off uses heap, PATH selects a cache file\n"
                  "                         STRATA_COLD_LUT_CACHE sets the default for both cold LUT modes\n"
                  "  --cold-lut             use native-tier T-MAC bit-plane weights for CPU experts\n"
@@ -950,6 +953,17 @@ int parse_cli_options(int argc, char** argv, CliConfig& out) {
         else if (a == "--any-node") o.stay_near = false;
         else if (a == "--pin-workers") o.pin_workers = val();
         else if (a == "--lock-experts") o.lock_experts = true;
+        else if (a == "--mirror-mib") {
+            const char* raw = val();
+            char* end = nullptr;
+            errno = 0;
+            const long long v = std::strtoll(raw, &end, 10);
+            if (errno != 0 || end == raw || *end != '\0' || v < 0 || v > INT32_MAX) {
+                std::fprintf(stderr, "strata-poly: --mirror-mib %s: expected an integer >= 0\n", raw);
+                return 2;
+            }
+            o.mirror_mib = (int) v;
+        }
         else if (a == "--cold-lut") o.cold_lut = true;
         else if (a == "--cold-lut-cache") o.cold_lut_cache = val();
         else if (a == "--cold-q2-lut") o.cold_q2_lut = true;

@@ -1547,6 +1547,25 @@ void host_free(void* p) {
     std::free(p);
 #endif
 }
+
+int resolve_mirror_mib(int opt_mirror_mib) {
+    int cap_mib = opt_mirror_mib;
+    if (const char* mv = env::env_nonempty_str("STRATA_POLY_MIRROR_MIB")) {
+        char* end = nullptr;
+        errno = 0;
+        const long long v = std::strtoll(mv, &end, 10);
+        if (errno != 0 || end == mv || *end != '\0' || v < 0 || v > INT32_MAX)
+            throw std::runtime_error(std::string("STRATA_POLY_MIRROR_MIB=") + mv + ": expected an integer >= 0");
+        cap_mib = (int) v;
+    }
+    return cap_mib;
+}
+
+size_t mirror_mib_to_bytes(int cap_mib) {
+    if (cap_mib <= 0) return 0;
+    const uint64_t cap_u64 = (uint64_t) cap_mib << 20;
+    return cap_u64 > SIZE_MAX ? SIZE_MAX : (size_t) cap_u64;
+}
 #endif
 
 void free_pieces(std::vector<MirrorPiece>& pieces) {
@@ -8046,19 +8065,25 @@ void Engine::fill_expert_cache() {
         if (mmq_) pinned_after += 2 * (chunk_bytes_ ? chunk_bytes_ : (size_t(64) << 20));
         if (opt_.expert_swaps != 0) pinned_after += kSwapPins * est_slot_max;
         const char* asked_mirror = std::getenv("STRATA_POLY_MIRROR");
+        const int mirror_cap_mib = resolve_mirror_mib(opt_.mirror_mib);
+        const bool want_bounded = mirror_cap_mib > 0;
         const bool mirror_off =
             (asked_mirror && asked_mirror[0] == '0')
 #if !defined(STRATA_GPU_SYCL) && !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
-            || ((!asked_mirror || !*asked_mirror) && cuda_detail::active_cuda_tier_defaults().win_mirror_default == 0)
+            || ((!asked_mirror || !*asked_mirror) && !want_bounded && cuda_detail::active_cuda_tier_defaults().win_mirror_default == 0)
 #endif
             ;
         const bool mirror_on = !mirror_off &&
                                ((asked_mirror && asked_mirror[0] == '1') ||
                                 (opt_.ram_experts_mib < 0 &&
-                                 (opt_.lock_experts || should_win_direct_mirror())));
+                                 (want_bounded || opt_.lock_experts || should_win_direct_mirror())));
         if (mirror_on) {
             const size_t est_cache = free_b - reserve;
-            if (est_all > est_cache) pinned_after += est_all - est_cache;
+            if (est_all > est_cache) {
+                size_t mirror_est = est_all - est_cache;
+                if (want_bounded) mirror_est = std::min(mirror_est, mirror_mib_to_bytes(mirror_cap_mib));
+                pinned_after += mirror_est;
+            }
         }
         if (pinned_after >= (size_t(64) << 20)) {
             const size_t probe_b = std::min<size_t>(size_t(256) << 20, pinned_after);
@@ -14513,6 +14538,10 @@ void Engine::load(const Options& o) {
     if (opt_.prompt_batch < 1 || opt_.prompt_batch > 4096)
         throw std::runtime_error("a prompt batch is 1 to 4096 tokens");
     if (opt_.stage_mib < 0) throw std::runtime_error("the staging buffer must be at least 1 MiB (0: the default)");
+    if (opt_.mirror_mib < 0) throw std::runtime_error("--mirror-mib cannot be negative");
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+    (void) resolve_mirror_mib(opt_.mirror_mib);
+#endif
     if (opt_.stage_ahead < 0) throw std::runtime_error("the batch size to stage ahead from cannot be negative");
     if (opt_.expert_swaps < -1 || opt_.expert_swaps > 256)
         throw std::runtime_error("0 to 256 experts can be on their way into the cache at a time (-1: the default)");
@@ -15749,6 +15778,28 @@ void Engine::load(const Options& o) {
         if (L.moe_cache)
             expert_runs(L, n_expert_, [&](int e) { return !L.slot[(size_t) e]; },
                         [&](const uint8_t*, size_t n) { outside_bytes_ += n; });
+#if !defined(STRATA_GPU_METAL)
+    if (mmq_) {
+        int gu_tot = 0, gu_i8 = 0, d_tot = 0, d_i8 = 0;
+        for (int il = 0; il < n_layer_; ++il) {
+            const Layer& L = layers_[(size_t) il];
+            if (!L.moe || !L.mmq) continue;
+            if (L.mixed()) {
+                gu_tot += 2;
+                if (Mmq::int8((int) L.gu_type, n_embd_)) ++gu_i8;
+                if (Mmq::int8((int) L.u_type, n_embd_)) ++gu_i8;
+            } else {
+                ++gu_tot;
+                if (Mmq::int8((int) L.gu_type, n_embd_)) ++gu_i8;
+            }
+            ++d_tot;
+            if (Mmq::int8((int) L.d_type, n_ff_exp_)) ++d_i8;
+        }
+        if (gu_tot + d_tot > 0)
+            std::fprintf(stderr, "strata-poly: prompt prefill i8_mma coverage: %d/%d expert matrices (gu: %d/%d, down: %d/%d)\n",
+                         gu_i8 + d_i8, gu_tot + d_tot, gu_i8, gu_tot, d_i8, d_tot);
+    }
+#endif
     // Options::ram_experts_mib below -1, the default: every expert outside VRAM in RAM when they fit in what is free,
     // with kRamHeadroom left for the rest of the process; else a budget of what is free less that.  Through the
     // mapping, experts that do not fit are read back a fault at a time: on the lab's machine held to 12 GB, Qwen3.6
@@ -15908,12 +15959,14 @@ void Engine::load(const Options& o) {
 #if defined(__linux__) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
             {
                 const bool mirror_allowed = env::env_flag_default("STRATA_POLY_MIRROR", true);
-                const bool bulk_asked = bulk_pin_mirror_enabled();
+                const int cap_mib = resolve_mirror_mib(opt_.mirror_mib);
+                const size_t mirror_need = cap_mib > 0 ? std::min(outside_bytes_, mirror_mib_to_bytes(cap_mib)) : outside_bytes_;
+                const bool bulk_asked = cap_mib <= 0 && bulk_pin_mirror_enabled();
                 constexpr size_t kHeadroom = size_t(4) << 30;
                 const size_t avail = ram_available();
                 if ((bulk_asked || mirror_allowed) && opt_.ram_experts_mib == -1 && !pool_ && mmq_ &&
                     stage_ && !all_cached() && !split_ && n_trade_ >= 1 && !opt_.cold_lut && !opt_.cold_q2_lut &&
-                    (bulk_asked || (avail > kHeadroom && outside_bytes_ <= avail - kHeadroom))) {
+                    (bulk_asked || (avail > kHeadroom && mirror_need <= avail - kHeadroom))) {
                     int unified = 0;
                     if (cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device_) == cudaSuccess) {
                         will_mirror = (unified != 0);
