@@ -136,10 +136,11 @@ CENTRAL_TOPO_FILES: frozenset[str] = frozenset(
         "engine/src/poly/vram_physical.cpp",
     }
 )
-# Includes pre-#1483 opt-in switches (+2 from #1495/#1498 and +6 Metal switches from
+# Includes pre-#1483 opt-in switches (+2 from #1495/#1498, +6 Metal switches from
 # #1482/#1490/#1497: HEAD_Q6K_N16, DENSE_A10_PRO_TAIL, GDN_A10_NAX_F32, GR_A10_SK2_4SG,
-# DF2_PLANAR_Q8_K8, MOE_N16_ADAPTIVE); tighten back in Beat 2B cleanup.
-POLY_ONLY_SWITCHES_CAP = 773
+# DF2_PLANAR_Q8_K8, MOE_N16_ADAPTIVE, and +2 Inkling 12G switches:
+# STRATA_POLY_MIRROR_MIB, STRATA_INK_RWHT128_WEIGHTS); tighten back in Beat 2B cleanup.
+POLY_ONLY_SWITCHES_CAP = 775
 
 # ---- Check 6: .cu.o ELF .text Size Thresholds ----
 DEFAULT_CU_TEXT_WARN_MIB = 8.0
