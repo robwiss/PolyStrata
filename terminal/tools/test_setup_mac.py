@@ -747,7 +747,8 @@ class SmallerModelCatalog(unittest.TestCase):
         for family, entry in catalog.items():
             self.assertTrue(entry["metal_ready"])
             self.assertFalse(entry["model_validated"])
-            self.assertEqual(set(entry["models"]), set(setup.family_models(family)))
+            expected = set(setup.family_models(family)) - M.MAC_UNSUPPORTED_POLY_MODELS.get(family, frozenset())
+            self.assertEqual(set(entry["models"]), expected)
             for model, spec in entry["models"].items():
                 self.assertEqual(spec["files"][0], setup.model_file(shared[family], model, 1))
                 self.assertGreater(spec["download_gb"], 0)
@@ -771,7 +772,9 @@ class SmallerModelSetup(unittest.TestCase):
     def test_existing_files_keep_shared_server_features(self):
         from contextlib import ExitStack
         shared = {**setup.FAMILIES, **setup.QWEN4_FAMILIES}
-        for family, model in [(f,m) for f in M.MAC_POLY_FAMILIES for m in setup.family_models(f)]:
+        for family, model in [(f, m) for f in M.MAC_POLY_FAMILIES
+                              for m in setup.family_models(f)
+                              if m not in M.MAC_UNSUPPORTED_POLY_MODELS.get(f, frozenset())]:
             with self.subTest(family=family, model=model), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
                 root = Path(tmp)
                 fam = shared[family]
@@ -1158,7 +1161,9 @@ class FullCatalog(unittest.TestCase):
         self.assertEqual(set(catalog), set(families))
         for family, fam in families.items():
             models = fam["models"] if family in setup.OWN_PATH_FAMILIES else setup.family_models(family)
-            self.assertEqual(catalog[family]["models"], models)
+            blocked = M.MAC_UNSUPPORTED_POLY_MODELS.get(family, frozenset())
+            expected = {m: spec for m, spec in models.items() if m not in blocked}
+            self.assertEqual(catalog[family]["models"], expected)
             if not fam.get("ready") and family not in setup.OWN_PATH_FAMILIES:
                 for model in models:
                     self.assertEqual(M.model_shard_names(model, family),
@@ -1685,6 +1690,20 @@ class Qwen4VisionAndDigestMac(unittest.TestCase):
                 shm_hpp.write_text("#pragma once\n// updated\n", encoding="utf-8")
                 d2 = M.vision_source_digest()
                 self.assertNotEqual(d2, d1)
+
+    def test_inkling_rwht128_rejected_on_metal_before_download(self):
+        cat = M.smaller_model_catalog()
+        self.assertNotIn("RWHT128-V2D", cat["inkling"]["models"])
+        self.assertNotIn("RWHT128-V2D", M.model_catalog()["inkling"]["models"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            err = []
+            with mock.patch.object(setup, "fail", side_effect=lambda msg, hint=None: (err.append((msg, hint)), (_ for _ in ()).throw(SystemExit(1)))):
+                with self.assertRaises(SystemExit):
+                    self._run_poly(root, ["--family", "inkling", "--model", "RWHT128-V2D", "--yes", "--no-start"])
+            self.assertEqual(len(err), 1)
+            self.assertIn("RWHT128-V2D", err[0][0])
+            self.assertIn("Metal", err[0][0])
 
 
 if __name__ == "__main__":
