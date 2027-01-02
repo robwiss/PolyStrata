@@ -57,7 +57,10 @@ def compact_at(t: Target) -> int:
 
     A flat 15,000 summarises a wider server every 15,000 tokens - 6% of a 256K window - while the tested configs compact
     a 32K server at 52% of its input limit. The share is what carries over, not the number: a 32K server keeps exactly
-    the value it was tested at."""
+    the value it was tested at. For Inkling 2 Mini at 128K+, empirically validated compaction fires at ~96K (leaving
+    32,768 reserve tokens)."""
+    if _is_inkling(t) and t.context >= 131072:
+        return t.context - 32768
     tested_limit = TESTED_CONTEXT - OUTPUT_CAP
     return max(COMPACT_AT, int(t.input_limit * COMPACT_AT / tested_limit))
 
@@ -101,10 +104,16 @@ def _is_hy4(t: Target) -> bool:
     return (t.model or "").strip().lower().startswith("hy4-flash")
 
 
+def _is_inkling(t: Target) -> bool:
+    return (t.model or "").strip().lower().startswith("inkling")
+
+
 def _display_name(t: Target) -> str:
     m = (t.model or "").lower()
     if m.startswith("hy4-flash"):
         return "Tencent Hy4-Flash (Strata, local)"
+    if m.startswith("inkling"):
+        return "Inkling 2 Mini (Strata, local)"
     if m.startswith("qwen3.6") or m.startswith("qwen36"):
         return "Qwen3.6-35B-A3B (Strata, local)"
     return "Qwen3.8-Flash-Next (Strata, local)"
@@ -178,6 +187,16 @@ def omp_config(t: Target) -> str:
 
 
 def pi_models(t: Target) -> str:
+    if _is_inkling(t):
+        return _j({"providers": {"strata": {"baseUrl": t.base, "api": "openai-completions", "apiKey": t.key,
+                                            "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": True,
+                                                       "thinkingTokenBudgetField": "thinking_budget_tokens"},
+                                            "models": [{"id": t.model, "name": _display_name(t), "reasoning": True,
+                                                        "input": ["text", "image"], "contextWindow": t.context,
+                                                        "maxTokens": min(16384, t.output_cap),
+                                                        "samplingParams": {"temperature": 0.75, "top_p": 0.9,
+                                                                           "top_k": 0, "min_p": 0.02},
+                                                        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}}})
     return _j({"providers": {"strata": {"baseUrl": t.base, "api": "openai-completions", "apiKey": t.key,
                                         "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False},
                                         "models": [{"id": t.model, "name": _display_name(t), "reasoning": True,
@@ -186,6 +205,11 @@ def pi_models(t: Target) -> str:
 
 
 def pi_settings(t: Target) -> str:
+    if _is_inkling(t):
+        return _j({"defaultProvider": "strata", "defaultModel": t.model, "defaultThinkingLevel": "medium",
+                   "thinkingBudgets": {"minimal": 1024, "low": 4096, "medium": 8192, "high": 12288},
+                   "compaction": {"enabled": True, "reserveTokens": max(1024, t.context - compact_at(t)),
+                                  "keepRecentTokens": 12288 if t.context >= 131072 else 4000}})
     level = "high" if _is_hy4(t) else "medium"
     return _j({"defaultProvider": "strata", "defaultModel": t.model, "defaultThinkingLevel": level,
                "compaction": {"enabled": True, "reserveTokens": max(1024, t.context - compact_at(t)), "keepRecentTokens": 4000}})

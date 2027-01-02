@@ -11803,6 +11803,11 @@ def inkling_default_effort(model: str) -> str | float:
     return "low" if _INKLING_Q2_RE.search(str(model or "")) else 0.4
 
 
+# Validated on full 500-task SWE-bench Verified (362/500 = 72.40%, +9.00 pp vs T=1.0/top_p=0.95, p = 1.19e-4, 2.89x faster)
+INKLING_DEFAULT_SAMPLING = {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02}
+INKLING_DEFAULT_REASONING_BUDGET = 8192
+
+
 def poly_saved_parallel(paths) -> int:
     """The saved "parallel" count of an earlier run config of this model, or 1."""
     for p in paths:
@@ -13099,8 +13104,13 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         _reconcile_basinkv_carried(done, bkv_args, clear_basinkv=bool(a.kv or getattr(bkv_ns, "basinkv", False)))
         if draft_choice:
             done.pop("mtp", None)
-        if family == "inkling" and "reasoning_effort" not in done:
-            done["reasoning_effort"] = inkling_default_effort(model)
+        if family == "inkling":
+            if "reasoning_effort" not in done:
+                done["reasoning_effort"] = inkling_default_effort(model)
+            if "sampling" not in done:
+                done["sampling"] = dict(INKLING_DEFAULT_SAMPLING)
+            if "reasoning_budget_tokens" not in done:
+                done["reasoning_budget_tokens"] = INKLING_DEFAULT_REASONING_BUDGET
         if family == "qwen3next" and "reasoning_effort" not in done:
             # this Instruct model's template has no thinking switch, and the server's JSON tool-format reader
             # starts a thinking request in the reasoning state: named no effort, the whole answer reaches the
@@ -13134,7 +13144,7 @@ def poly_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, port, 
         say(f"  Other devices:    the server window prints this PC's address (http://<IP>:{port}/)"
             + ("" if a.api_key else " - no API key set: anyone on your network can use it"))
     if family == "inkling" and ctx >= 131072:
-        say("  Coding agents:    at 128K context, configure your agent to compact/summarize conversations around ~96K tokens (docs/models/inkling.md)")
+        say("  Coding agents:    at 128K context, compact around ~96K tokens with keepRecentTokens=12288 and maxTokens=16384 (docs/models/inkling.md)")
     say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
     if a.no_start:
         return 0

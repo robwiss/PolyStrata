@@ -804,8 +804,13 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     if P.flag_value(cfg["args"], "--metal-memory") == "balanced":
         S.say("  balanced KV grows in 4096-token steps with 1024 tokens ahead, up to the chosen context")
     def after_carry(done: dict) -> None:
-        if a.family == "inkling" and "reasoning_effort" not in done:
-            done["reasoning_effort"] = S.inkling_default_effort(model)
+        if a.family == "inkling":
+            if "reasoning_effort" not in done:
+                done["reasoning_effort"] = S.inkling_default_effort(model)
+            if "sampling" not in done:
+                done["sampling"] = dict(S.INKLING_DEFAULT_SAMPLING)
+            if "reasoning_budget_tokens" not in done:
+                done["reasoning_budget_tokens"] = S.INKLING_DEFAULT_REASONING_BUDGET
 
         def drop_flag(flag: str, *, takes_value: bool) -> None:
             if isinstance(done.get("args"), list):

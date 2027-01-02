@@ -648,6 +648,11 @@ MODEL_CARD_SAMPLING = {
     # Mistral 5 Nano (NemoChonk): Mistral's documented sampling recipe (top_p 0.95 loops)
     "nemochonk": {"thinking": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005},
                   "instruct": {"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}},
+    # Inkling 2 Mini: SWE-bench Verified Arm B2 defaults (362/500 = 72.40%, +9.00 pp vs T=1.0/top_p=0.95, 2.89x faster)
+    "inkling2_loop": {"thinking": {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02},
+                      "instruct": {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02}},
+    "inkling2": {"thinking": {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02},
+                 "instruct": {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02}},
 }
 
 

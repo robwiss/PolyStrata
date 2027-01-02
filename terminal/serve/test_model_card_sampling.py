@@ -75,6 +75,10 @@ class ModelCardSampling(unittest.TestCase):
         self.assertEqual(model_card_sampling("qwen35moe", True)["presence_penalty"], 1.5)
         self.assertEqual(model_card_sampling("hy4flash", True), {"temperature": 0.9, "top_p": 1.0})
         self.assertEqual(model_card_sampling("hy4flash", False), {"temperature": 0.9, "top_p": 1.0})
+        want_ink = {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02}
+        self.assertEqual(model_card_sampling("inkling2_loop", True), want_ink)
+        self.assertEqual(model_card_sampling("inkling2_loop", False), want_ink)
+        self.assertEqual(model_card_sampling("inkling2", True), want_ink)
         self.assertEqual(model_card_sampling(None, True), {})
         self.assertEqual(model_card_sampling("unknown", False), {})
 
@@ -173,6 +177,22 @@ class ModelCardSampling(unittest.TestCase):
         self.assertTrue(request_asks_sampling({"temperature": 0.7}))
         self.assertTrue(request_asks_sampling({"presence_penalty": 1.5}))
         self.assertTrue(request_asks_sampling({}, {"top_k": 20}))
+
+    def test_inkling_model_settings_defaults_and_override(self):
+        from serve.server import model_settings
+        ink_cfg = {
+            "exe": "strata-poly",
+            "model_name": "inkling-2-mini-rwht128-v2d",
+            "args": ["--model", "Inkling-2-Mini-RWHT128-V2D.gguf"],
+        }
+        st = model_settings(ink_cfg)
+        self.assertEqual(st["model_arch"], "inkling2_loop")
+        self.assertEqual(st["reasoning_budget_tokens"], 8192)
+        self.assertFalse(st["reasoning_budget_configured"])
+        # Explicit reasoning_budget_tokens=0 disables the family default
+        st_off = model_settings({**ink_cfg, "reasoning_budget_tokens": 0})
+        self.assertEqual(st_off["reasoning_budget_tokens"], 0)
+        self.assertTrue(st_off["reasoning_budget_configured"])
 
 
 if __name__ == "__main__":
