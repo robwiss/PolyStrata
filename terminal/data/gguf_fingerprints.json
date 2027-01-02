@@ -959,6 +959,23 @@
    ]
   }
  },
+ "inkling/RWHT128-V2D": {
+  "engine": "strata-poly",
+  "archs": [
+   "inkling2_loop",
+   "inkling2"
+  ],
+  "files": [
+   "Inkling-2-Mini-RWHT128-V2D.gguf"
+  ],
+  "repo": "robwiss/Inkling-2-Mini-RWHT128-GGUF",
+  "pins": {
+   "Inkling-2-Mini-RWHT128-V2D.gguf": [
+    12887517984,
+    "6de6fee90cd01e042adf05672dbb97710e99259340eb42cd849ccfe1f4e98bb1"
+   ]
+  }
+ },
  "inkling/IQ3_S": {
   "engine": "strata-poly",
   "archs": [

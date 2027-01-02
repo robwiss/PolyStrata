@@ -356,6 +356,9 @@ void usage() {
                  "  --lock-experts         keep the experts outside VRAM in RAM, so the system cannot give it to other\n"
                  "                         programs: with --ram-experts-mib N, pins up to N MiB (clamped to safe RAM)\n"
                  "                         into --cold-lut / pool; else pins into pinned memory or locked file pages\n"
+                 "  --mirror-mib N         bounded pinned host mirror for the hottest experts outside VRAM, capped at\n"
+                 "                         N MiB (0 = default mirror behavior; also STRATA_POLY_MIRROR_MIB; avoids\n"
+                 "                         full-mirror RAM pressure, including on Windows)\n"
                  "  --cold-lut-cache MODE  auto caches beside the GGUF (default), off uses heap, PATH selects a cache file\n"
                  "                         STRATA_COLD_LUT_CACHE sets the default for both cold LUT modes\n"
                  "  --cold-lut             use native-tier T-MAC bit-plane weights for CPU experts\n"
@@ -497,6 +500,9 @@ void usage() {
                  "                         loop_adapter_mlx.json + loop_adapter_mlx.safetensors, or .safetensors)\n"
                  "  --loop-passes N        Qwen4: override loop pass count T (alias --loop-depth N; 1 = stock T=1 control)\n"
                  "  --loopcd-ref MODE      Qwen4: LoopCD-Hidden reference state ('first' = s_0 or 'prev' = s_{T-2})\n"
+                 "  --rwht128-weights      Inkling 2: Famelos-Hive 128-wide Walsh-Hadamard weight rotation on\n"
+                 "                         attn_o/ffn_in/ffn_down/output (default: auto from GGUF metadata;\n"
+                 "                         --no-rwht128-weights turns it off; STRATA_INK_RWHT128_WEIGHTS=0|1)\n"
                  "  --prompt-int8          Inkling 2, Gemma 4, or Qwen4 on an RTX 20 (Turing): prompt products on the\n"
                  "                         int8 tensor cores as on RTX 30 and newer, not as halves and cuBLAS (default\n"
                  "                         OFF on Turing): faster prompts, activations int8 per 32 values;\n"
@@ -950,6 +956,17 @@ int parse_cli_options(int argc, char** argv, CliConfig& out) {
         else if (a == "--any-node") o.stay_near = false;
         else if (a == "--pin-workers") o.pin_workers = val();
         else if (a == "--lock-experts") o.lock_experts = true;
+        else if (a == "--mirror-mib") {
+            const char* raw = val();
+            char* end = nullptr;
+            errno = 0;
+            const long long v = std::strtoll(raw, &end, 10);
+            if (errno != 0 || end == raw || *end != '\0' || v < 0 || v > INT32_MAX) {
+                std::fprintf(stderr, "strata-poly: --mirror-mib %s: expected an integer >= 0\n", raw);
+                return 2;
+            }
+            o.mirror_mib = (int) v;
+        }
         else if (a == "--cold-lut") o.cold_lut = true;
         else if (a == "--cold-lut-cache") o.cold_lut_cache = val();
         else if (a == "--cold-q2-lut") o.cold_q2_lut = true;
@@ -1130,6 +1147,8 @@ int parse_cli_options(int argc, char** argv, CliConfig& out) {
         else if (a == "--loop-adapter") o.loop_adapter = val();
         else if (a == "--loop-passes" || a == "--loop-depth") o.loop_passes = std::atoi(val());
         else if (a == "--loopcd-ref") o.loopcd_ref = val();
+        else if (a == "--rwht128-weights") o.rwht128_weights = 1;
+        else if (a == "--no-rwht128-weights") o.rwht128_weights = 0;
         else if (a == "--prompt-int8") o.prompt_int8 = 1;
         else if (a == "--no-prompt-int8") o.prompt_int8 = 0;
         else if (a == "--skip-weight") o.skip_weight = (float) std::atof(val());

@@ -173,6 +173,8 @@ void free_pieces(std::vector<MirrorPiece>& pieces);
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
 uint8_t* host_alloc(size_t bytes);
 void host_free(void* p);
+int resolve_mirror_mib(int opt_mirror_mib);
+size_t mirror_mib_to_bytes(int cap_mib);
 #endif
 
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)

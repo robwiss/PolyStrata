@@ -228,6 +228,12 @@ void ink_softcap(float* logits, int n_keep, int n_all, int rows, float cap, void
 /// LoopCD-Hidden in-place extrapolation: dst[i] += omega * (dst[i] - ref[i]), n values.
 void ink_loopcd_extrap(float* dst, const float* ref, float omega, size_t n, void* stream);
 
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+/// Famelos-Hive symmetric involutory 128-wide Rademacher WHT (Q = D*H_128*D/sqrt(128)) in-place on `n_blocks`
+/// contiguous 128-float blocks, with optional fused Q8_1 quantization into `q8_out` (4 Q8_1 blocks per 128-block).
+void ink_famelos_rwht128(float* x, void* q8_out, int n_blocks, void* stream);
+#endif
+
 /// Expert Deferral for Inkling 2 (non-doorbell single-sequence path: eval/window): injects deferred CPU expert sum
 /// `def` (rows x channels) from the previous MoE step into its target residual stream `dst` through the previous
 /// layer's linear ffn_post_conv weights `prev_w`, and patches `prev_state` (plus optional window snapshots `prev_snap`)

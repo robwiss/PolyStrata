@@ -1,0 +1,30 @@
+name: PolyStrata 0.1.66 + Inkling 2 Mini RWHT128-V2D (mini-swe-agent bash-only, @96K
+  compaction)
+model_name_or_path: inkling-2-mini-rwht128-v2d-polystrata-0.1.66-t075-c96k
+oss: true
+verified: false
+site: https://github.com/simplexai-labs/PolyStrata
+eval_date: '2027-01-02'
+scaffold: mini-swe-agent-3.1.0-bash-only
+hardware: Single NVIDIA GeForce RTX 3080 Ti 12 GB + 64 GB RAM (Windows 11, PolyStrata
+  0.1.66)
+sampling:
+  temperature: 0.75
+  top_p: 0.9
+  top_k: 0
+  min_p: 0.02
+  max_tokens: 16384
+  thinking_budget_tokens: 8192
+  reasoning_effort: medium
+compaction:
+  compact_at_tokens: 96000
+  keep_recent_tokens: 12288
+  keep_units: 4
+  max_compactions: 3
+trajectories_dir: trajs
+predictions_file: all_preds.jsonl
+eval_logs_dir: eval_logs
+results_file: results.json
+resolved: 362
+total: 500
+resolve_rate_pct: 72.4

@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from serve.server_parts.base import _srv
+from serve.server_parts.engines import _is_inkling2_cfg
 from strata_control.childenv import windows_no_window_kwargs
 
 
@@ -769,7 +770,14 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "radix_prefix": radix_on,
         "repeat_stop_tokens": rs,
         "reasoning_budget_configured": budget is not None,
-        "reasoning_budget_tokens": budget if budget is not None else 0,
+        "reasoning_budget_tokens": (
+            budget if budget is not None else (
+                8192 if (
+                    cfg.get("arch") in ("inkling2_loop", "inkling2")
+                    or _is_inkling2_cfg(cfg, [str(x) for x in (cfg.get("args") or [])])
+                ) else 0
+            )
+        ),
         "thinking_max_codeblocks": max_cb,
         "script_filter": sf_mode,
         "reasoning_loop_recovery": loops,
@@ -782,11 +790,14 @@ def model_settings(cfg: dict, overrides: dict | None = None) -> dict:
         "before_load_ignore_failure": cfg.get("before_load_ignore_failure") is True,
         "before_load_strict": cfg.get("before_load_strict") is True,
         "memory_debug": bool(_srv().os.environ.get("STRATA_MEMORY_DEBUG")) or cfg.get("memory_debug") is True,
-        # 0.1.45: the model card's sampling (MODEL_CARD_SAMPLING) for the Strata project's families and Qwen4 on
-        # strata-poly (which declares "arch": "qwen4exp"); other models on strata-poly have no "arch" and keep
-        # their own defaults
+        # 0.1.45: the model card's sampling (MODEL_CARD_SAMPLING) for the Strata project's families, Qwen4 on
+        # strata-poly ("arch": "qwen4exp"), and Inkling 2 Mini ("inkling2_loop"); other strata-poly models keep None
         "model_arch": "qwen4exp" if cfg.get("arch") == "qwen4exp" else (
-            None if _srv().poly_engine(cfg) else cfg.get("arch") or "qwen4exp"),
+            "inkling2_loop" if (
+                cfg.get("arch") in ("inkling2_loop", "inkling2")
+                or _is_inkling2_cfg(cfg, [str(x) for x in (cfg.get("args") or [])])
+            ) else (None if _srv().poly_engine(cfg) else cfg.get("arch") or "qwen4exp")
+        ),
         "answer_room": cfg.get("answer_room") is not False,                 # 0.1.45: see ANSWER_ROOM_MIN_CAP
     }
 
@@ -1727,7 +1738,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     # some of the same attributes from the config as the Strata project's server does
     svc.overrides, svc.cfg_overrides = overrides, cfg_overrides
     svc.apply_settings(settings)                        # (the lines below say some of them; applied again before serve())
-    if a.engine != "strata" or (_srv().poly_engine(cfg) and cfg.get("arch") != "qwen4exp"):
+    if a.engine != "strata" or (_srv().poly_engine(cfg) and settings.get("model_arch") is None):
         svc.model_arch = None
     svc.answer_room = cfg.get("answer_room") is not False
     svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default

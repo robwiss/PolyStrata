@@ -279,6 +279,44 @@ void Inkling2::load_geometry() {
         need(n_pass_ >= 2, "LoopCD-Hidden requires at least 2 loop passes");
         std::fprintf(stderr, "strata-poly: LoopCD-Hidden active (omega=%.4f, passes=%d)\n", loopcd_hidden_, n_pass_);
     }
+    if (opt_.rwht128_weights == 1) {
+        rwht128_weights_ = true;
+    } else if (opt_.rwht128_weights == 0) {
+        rwht128_weights_ = false;
+    } else {
+        auto has_rwht = [&](const char* k) {
+            const MetaValue* mv = gg_->get(k);
+            if (!mv || mv->s.empty()) return false;
+            std::string lo = mv->s;
+            for (char& c : lo) c = (char) std::tolower((unsigned char) c);
+            return lo.find("rwht128") != std::string::npos;
+        };
+        const MetaValue* meta_flag = gg_->get("inkling2.rwht128");
+        if (!meta_flag) meta_flag = find("rwht128");
+        if (meta_flag && meta_flag->is_num()) {
+            rwht128_weights_ = meta_flag->num() != 0.0;
+        } else {
+            rwht128_weights_ =
+                has_rwht("quantize.imatrix.file") || has_rwht("general.name") || has_rwht("general.basename");
+        }
+        if (const char* v = env::env_nonempty_str("STRATA_INK_RWHT128_WEIGHTS")) {
+            const std::string s(v);
+            if (s == "0") rwht128_weights_ = false;
+            else if (s == "1") rwht128_weights_ = true;
+            else throw std::runtime_error("invalid STRATA_INK_RWHT128_WEIGHTS (expected 0 or 1): " + s);
+        }
+    }
+    if (rwht128_weights_) {
+#if defined(STRATA_GPU_METAL)
+        need(false, "--rwht128-weights is not supported on Metal yet");
+#elif defined(STRATA_GPU_SYCL)
+        need(false, "--rwht128-weights is not supported on SYCL yet");
+#endif
+        need(!draft_, "--rwht128-weights is not supported with built-in MTP draft layers");
+        need(n_embd_ % 128 == 0 && n_ff_exp_ % 128 == 0 && (n_head_ * head_dim_) % 128 == 0,
+             "--rwht128-weights requires n_embd, n_ff_exp and n_head*head_dim divisible by 128");
+        std::fprintf(stderr, "strata-poly: RWHT128 weight rotation active (Famelos-Hive D*H128*D on attn_o/ffn_in/ffn_down/output)\n");
+    }
     if (opt_.defer_rank >= 0) {
         if (const char* v = env::env_nonempty_str("STRATA_DEFER_SCOPE")) {
             const std::string s(v);
@@ -1340,8 +1378,16 @@ void Inkling2::ds_fold() {
         ck(cudaErrorMemoryAllocation, "the drafter's fold");
     }
     // as lin() quantizes them: a row's blocks are the same alone or among others
-    kernels::native_quantize_q8_1(ds_wt_, xq, n_embd_ * R, 1, st_);
-    kernels::native_quantize_q8_1(ds_ob_, xq + R * row, n_embd_, 1, st_);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (rwht128_weights_) {
+        ink_famelos_rwht128(ds_wt_, xq, R * (n_embd_ / 128), st_);
+        ink_famelos_rwht128(ds_ob_, xq + R * row, n_embd_ / 128, st_);
+    } else
+#endif
+    {
+        kernels::native_quantize_q8_1(ds_wt_, xq, n_embd_ * R, 1, st_);
+        kernels::native_quantize_q8_1(ds_ob_, xq + R * row, n_embd_, 1, st_);
+    }
     for (int b = 0; b < R / 32; ++b) {
         for (int c = 0; c < 4; ++c)
             lin(output_, ds_wt_ + (size_t) (b * 32 + c * 8) * E, ft + (size_t) c * 8 * V, 8,
@@ -1559,14 +1605,20 @@ void Inkling2::ds_block2(int nb, bool from_gpu) {
             lin(ds2_sel_h_, ds_h_, ds2_gate_, nd, is_q(ds2_sel_h_) ? ds_hq_ : nullptr);
         }
 #else
-        ds_head_base(ds_screen(), ds_hq_, nd, ds_approx_, st_);
         lin(ds2_sel_h_, ds_h_, ds2_gate_, nd, is_q(ds2_sel_h_) ? ds_hq_ : nullptr);
+#if !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(ds_h_, ds_hq_, nd * (n_embd_ / 128), st_);
+#endif
+        ds_head_base(ds_screen(), ds_hq_, nd, ds_approx_, st_);
 #endif
         ds2_screen_topk(ds_approx_, ds_screen_rows(n_scr), n_scr, nd, ds_hq_, output_.p, ds2_tki_, ds2_tkv_,
                         ds2_ptki_, ds2_ptkv_, st_, output_.type, ds2_shortlist_);
     } else {
-        lin(output_, ds_h_, ds_base_, nd);
         lin(ds2_sel_h_, ds_h_, ds2_gate_, nd);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(ds_h_, nullptr, nd * (n_embd_ / 128), st_);
+#endif
+        lin(output_, ds_h_, ds_base_, nd);
         ds2_topk(ds_base_, V, n_unpadded_, nd, ds2_tki_, ds2_tkv_, ds2_ptki_, ds2_ptkv_, st_);
     }
     ds2_select(ds2_tki_, ds2_tkv_, ds2_gate_, ds_rank_, ds2_prev_cb_, ds2_succ_cb_, nd, ds_at_ + 2 * kDsRows, ds_cap_,
@@ -1836,13 +1888,17 @@ void Inkling2::ds_block(int nb, bool from_gpu) {
         rms_norm(ds_x_ + E, ds_norm_, ds_h_, n_embd_, nd, ds_eps_, st_);
         if (screen) kernels::native_quantize_q8_1(ds_h_, ds_hq_, n_embd_ * nd, 1, st_);
     }
+    lin(ds_wh_, ds_h_, ds_ctxh_, nd);
+    lin(ds_wf_, ds_frc_, ds_ctxf_, 1);
+#if !defined(STRATA_GPU_SYCL)
+    if (rwht128_weights_)
+        ink_famelos_rwht128(ds_h_, (screen || ds_fuse_ok) ? ds_hq_ : nullptr, nd * (n_embd_ / 128), st_);
+#endif
     if (screen) {
         ds_head_base(ds_screen(), ds_hq_, nd, ds_approx_, st_);
     } else {
         lin(output_, ds_h_, ds_base_, nd, ds_fuse_ok ? ds_hq_ : nullptr);
     }
-    lin(ds_wh_, ds_h_, ds_ctxh_, nd);
-    lin(ds_wf_, ds_frc_, ds_ctxf_, 1);
     const bool markov_fused =
         ds_fuse && ds_wsp_.type == kTypeBF16 && ds_wsp_.scale == 1.0f && ds_rank_ % 32 == 0 && ds_rank_ <= 512;
 #endif
@@ -3227,7 +3283,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                 b.hot_cap = res;
                 b.hot_eff_pos = pool->d_eff_pos(bl_basin);
                 b.hot_slot_blk = pool->d_gpu_to_cpu(bl_basin);
-                if (n == 1) {
+                if (n == 1 && !rwht128_weights_) {
                     b.q8 = xqo_;
                     att_q8 = true;
                 }
@@ -3257,8 +3313,10 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                 a.hot_cap = res;
                 a.hot_eff_pos = pool->d_eff_pos(bl_basin);
                 a.hot_slot_blk = pool->d_gpu_to_cpu(bl_basin);
-                a.q8 = xqo_;
-                att_q8 = true;
+                if (!rwht128_weights_) {
+                    a.q8 = xqo_;
+                    att_q8 = true;
+                }
                 ink_attend(a, st_);
                 pool->submit_lookahead_graph_f32(bl_basin, q_, st_);
             } else if (n == 1) {
@@ -3268,8 +3326,10 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                 a.hot_cap = res;
                 a.hot_eff_pos = pool->d_eff_pos(bl_basin);
                 a.hot_slot_blk = pool->d_gpu_to_cpu(bl_basin);
-                a.q8 = xqo_;
-                att_q8 = true;
+                if (!rwht128_weights_) {
+                    a.q8 = xqo_;
+                    att_q8 = true;
+                }
                 ink_attend(a, st_);
                 pool->submit_lookahead_f32(bl_basin, q_, st_);
             } else {
@@ -3313,7 +3373,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                                      nullptr, nullptr, 0, zeros_, nullptr, &bias);
                         ink_mul_sigmoid(att_, gate_, (size_t) n * hq, st_);
                     } else {
-                        if (n <= kConvFew) {
+                        if (n <= kConvFew && !rwht128_weights_) {
                             a.q8 = xqo_;
                             att_q8 = true;
                         }
@@ -3363,7 +3423,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             b.at = at ? at + 2 * i : nullptr;
             b.room = at ? room(1) : 0;
             b.rows = 1;
-            if (n == 1) {
+            if (n == 1 && !rwht128_weights_) {
                 b.q8 = xqo_;   // and the output quantized for wo
                 att_q8 = true;
             }
@@ -3396,12 +3456,19 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                      kw, kw ? kw + kvw_halves_ : nullptr, kvw_halves_, zeros_, nullptr, &bias);
         ink_mul_sigmoid(att_, gate_, (size_t) n * hq, st_);
     } else {
-        if (n <= kConvFew) {
+        if (n <= kConvFew && !rwht128_weights_) {
             a.q8 = xqo_;   // and the output quantized for wo
             att_q8 = true;
         }
         ink_attend(a, st_);
     }
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (rwht128_weights_) {
+        const bool want_q8 = !rows_launch && (per_row ? n == 1 : n <= kConvFew);
+        ink_famelos_rwht128(att_, want_q8 ? xqo_ : nullptr, n * (hq / 128), st_);
+        att_q8 = want_q8;
+    }
+#endif
     lin(B.wo, att_, aoraw_, n, att_q8 ? xqo_ : nullptr);
     // the first layer of a block starts a new stream from the attention's output; the one it had joins the mixes
 #if defined(STRATA_GPU_METAL)
@@ -3476,6 +3543,9 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                                                   sum_threads(n_embd_), st_);
             }
         }
+#if !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(xn_, xq_, n * (n_embd_ / 128), st_);
+#endif
         dbg("ffn_in", il, xn_, n_embd_);
         if (!batched(L, n)) moe_router(L, n);
         return;
@@ -3500,6 +3570,9 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                                                   sum_threads(n_embd_), st_);
             }
         }
+#if !defined(STRATA_GPU_SYCL)
+        if (rwht128_weights_) ink_famelos_rwht128(xn_, xq_, n * (n_embd_ / 128), st_);
+#endif
         dbg("ffn_in", il, xn_, n_embd_);
         if (moe_sum_later(n) && L.moe) {
             pending_aconv_ = {aoraw_, past_a(S), snap_bits_ ? snap_of(past_a(S)) : nullptr, n};
@@ -3580,6 +3653,9 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
                                               sum_threads(n_embd_), st_);
         }
     }
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+    if (rwht128_weights_) ink_famelos_rwht128(xn_, xq_, n * (n_embd_ / 128), st_);
+#endif
     dbg("ffn_in", il, xn_, n_embd_);
     if (!batched(L, n)) moe_router(L, n);
 }

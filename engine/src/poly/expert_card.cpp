@@ -3,8 +3,9 @@
 
 #include "engine.hpp"
 #include "gguf_types.hpp"
-#include "vram_physical.hpp"
+#include "inkling2_kernels.hpp"
 #include "runtime.hpp"
+#include "vram_physical.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/poly/kernels.hpp"
 
@@ -106,7 +107,7 @@ void ExpertCard::scales(int il, const std::vector<float>& gate, const std::vecto
 // What Engine::moe()'s launch does with the first card's cached experts, on this card: the rows' inputs quantized,
 // gate and up, the activation, its quantization, down, then each output times its weight into its token's row.
 void ExpertCard::start(const Layer& L, int il, const float* x, int m, const Job* jobs, int n, float limit, bool gelu,
-                       float situ_beta, float situ_lb, float* dst_rows, void* bell, uint32_t seq) {
+                       float situ_beta, float situ_lb, float* dst_rows, void* bell, uint32_t seq, bool rwht128_down) {
     if (m < 1 || m > kCpuRows)
         throw std::invalid_argument("--expert-gpu: row count " + std::to_string(m) + " outside 1.." +
                                     std::to_string(kCpuRows));
@@ -153,6 +154,12 @@ void ExpertCard::start(const Layer& L, int il, const float* x, int m, const Job*
         if (situ_beta > 0) situ_rows(g_, h_, n_ff_, k, situ_beta, situ_lb, st, nullptr, esp);
         else if (gelu) geglu_rows(g_, h_, n_ff_, k, st, esp);
         else swiglu_clamp_rows(g_, h_, n_ff_, k, limit, st, esp);
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+        if (rwht128_down) ink_famelos_rwht128(h_, q8_, k * (n_ff_ / 128), st);
+        else
+#else
+        (void) rwht128_down;
+#endif
         kernels::native_quantize_q8_1(h_, q8_, n_ff_, k, st);
         if (!(k > 1 && kernels::native_mmvq_slots((int) L.d_type, down, k, n_ff_, n_embd_, st)))
             for (int j = 0; j < k; ++j)

@@ -268,6 +268,8 @@ struct Options {
     bool lock_experts = false;    ///< the experts outside VRAM kept in RAM, so the system cannot give it to another
                                   ///< program: copied into the pinned mirror (Engine::build_mirror()), or where there
                                   ///< is none, their pages in the file locked (Linux: up to ulimit -l)
+    int mirror_mib = 0;           ///< bounded pinned host mirror cap in MiB (--mirror-mib, STRATA_POLY_MIRROR_MIB);
+                                  ///< 0: default mirror behavior
     bool cold_lut = false;        ///< repack RAM-resident cold experts to T-MAC bit-plane LUT format (--cold-lut)
     std::string cold_lut_cache;   ///< empty uses STRATA_COLD_LUT_CACHE, then auto; or off / a sidecar file path
     bool cold_q2_lut = false;     ///< quantize and repack RAM-resident cold experts to 2-bit T-MAC LUT (--cold-q2-lut)
@@ -368,6 +370,7 @@ struct Options {
     std::string loop_adapter;     ///< Qwen4: opt-in Looped Qwen4 sidecar path (dir or .safetensors; empty = off)
     int loop_passes = 0;          ///< Qwen4: override loop pass count T (--loop-passes / --loop-depth; 0 = adapter default)
     std::string loopcd_ref;       ///< Qwen4: LoopCD-Hidden reference ("first" or "prev"; empty = adapter default)
+    int rwht128_weights = -1;     ///< Inkling 2: Famelos-Hive RWHT128 weight rotation (-1: auto from GGUF, 0: off, 1: on)
     int prompt_int8 = -1;         ///< Inkling 2 / Gemma 4 / Qwen4: prompt products on int8 tensor cores, as on Ampere,
                                   ///< on Turing and AMD's RDNA3 / RDNA4 (gemm_iq_i8_turing()); -1: the default (Turing
                                   ///< off, AMD on); 1: --prompt-int8; 0: --no-prompt-int8, the halves and BLAS
@@ -2107,6 +2110,7 @@ protected:
         return false;
     }
     bool moe_left_ = false;
+    bool rwht128_weights_ = false;   ///< Inkling 2: Famelos-Hive RWHT128 weight rotation active
     const float* moe_left_scale_ = nullptr;
     /// Opt-in single whole-model graph for full-VRAM decode/window (STRATA_POLY_FULL_GRAPH=1, default OFF on Metal/HIP/SYCL).
     static bool full_graph_enabled() noexcept;
@@ -2905,7 +2909,7 @@ protected:
     /// experts the next long read takes from the cache again (widen_stage(), take_prompt()), which then go with no copy
     /// back from the card: given back, the copies held every 4,833-token read of Qwen3.6 UD-Q3_K_M on a 4090 2-3%
     /// under the default's.
-    bool refills_mirror() const { return opt_.lock_experts; }
+    bool refills_mirror() const { return opt_.lock_experts && !mirror_bounded_; }
     void mirror_give(int il, int e);          ///< the expert is on the card: its slot is a spare again
     void mirror_keep(int il, int e, const uint8_t* vram);   ///< the expert leaves the card: its slot copied back
     GatherPiece* gather_slot();
@@ -3480,6 +3484,7 @@ protected:
     std::vector<std::vector<uint8_t*>> mirror_spare_;   ///< per trade class: free slots
     std::vector<size_t> mirror_stride_;             ///< per trade class: a slot's bytes
     bool mirror_registered_ = false;                ///< the pieces are cudaHostRegister()'s, not cudaMallocHost()'s
+    bool mirror_bounded_ = false;                   ///< bounded by --mirror-mib / STRATA_POLY_MIRROR_MIB (never grows past cap)
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
     BulkPinMirror bulk_pin_;                        ///< opt-in immutable contiguous-plane bulk pinned mirror
     std::vector<BulkPinDmaRun> bulk_pin_gu_runs_;   ///< reusable coalesced [gu] DMA runs for stage()

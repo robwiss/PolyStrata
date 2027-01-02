@@ -177,12 +177,14 @@ FALLBACK_FAMILIES = {
                                   "download_gb": 25.5, "ram_gb": 31, "arena_gb": 24.4}}},
     "inkling": {"title": "Inkling 2 Mini",
                 "about": "experimental, on the strata-poly engine: one NVIDIA card, Linux or Windows, or a Mac (beta); "
-                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 11.4 "
-                         "(GSQ-RCO IQ3_S), 13.6 or 9.1 GB",
+                         "AMD cards are not ready (docs/models/inkling.md); reads pictures; a 17.6 GB file, or 12.9 "
+                         "(RWHT128-V2D), 11.4 (GSQ-RCO IQ3_S), 13.6 or 9.1 GB",
                 "tag": "inkling-", "engine": "poly", "vision": True, "experimental": True,
                 "models": {"UD-Q4_K_XL": {"about": "4-bit experts (NVFP4, Unsloth Dynamic), 8-bit where they write, and DFlash2 drafter",
                                           "download_gb": 18.2, "ram_gb": 21, "arena_gb": 15.797846016},
-                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 12/16 GB cards whole, and DFlash2 drafter",
+                           "RWHT128-V2D": {"about": "4-bit RWHT128 core + 2/4-bit outer experts (48/48 Ampere int8 tensor cores): tuned for 12-16 GB NVIDIA cards, and DFlash2 drafter",
+                                           "download_gb": 13.4, "ram_gb": 17, "arena_gb": 11.657281536},
+                           "IQ3_S": {"about": "3.5-bit GSQ-RCO mixed quantization (ISTA-DASLab): fits 16 GB cards whole, and DFlash2 drafter",
                                      "download_gb": 12.0, "ram_gb": 15, "arena_gb": 9.523298304},
                            "UD-Q3_K_XL": {"about": "3-bit i-quant and 4-bit experts mixed, and DFlash2 drafter",
                                           "download_gb": 14.2, "ram_gb": 17, "arena_gb": 12.198739968},
@@ -2692,8 +2694,23 @@ class Tools:
                                                                      hw.get("ram_gb", 0) >= 60 else next(iter(sizes)))
             S = s.setup_module()
             if families[family].get("engine") == "poly" and S and hw.get("ram_gb"):   # setup's own pick for this PC
-                cards = [g["vram_gb"] for g in hw.get("gpus", []) if g.get("usable")]
-                model = S.poly_default(sizes, hw["ram_gb"], max(cards, default=0.0))
+                usable = [g for g in hw.get("gpus", []) if g.get("usable")]
+                want_vendor = {"cuda": "nvidia", "hip": "amd", "sycl": "intel"}.get(backend)
+                if want_vendor:
+                    usable = [g for g in usable if g.get("vendor") == want_vendor] or usable
+                else:
+                    usable = s.engine_gpus(hw) or usable
+                    if any(g.get("vendor") == "nvidia" for g in usable) and any(g.get("vendor") == "amd" for g in usable):
+                        usable = [g for g in usable if g.get("vendor") == "nvidia"]
+                if gpu is not None:
+                    picked = [g for g in usable if str(g.get("index")) == str(gpu)]
+                    usable = picked or usable
+                best = max(usable, key=lambda g: g["vram_gb"], default=None)
+                if best is not None and hasattr(S, "poly_default_for"):
+                    model = S.poly_default_for(family, sizes, hw["ram_gb"], best["vram_gb"], best,
+                                               best.get("vendor") == "amd")
+                else:
+                    model = S.poly_default(sizes, hw["ram_gb"], best["vram_gb"] if best else 0.0)
         elif family is None:
             fams = [f for f in families if model in s.sizes(f)]
             if len(fams) > 1:                   # a family's own size yields to MODELS' (Tiel's UD-Q4_K_XL)

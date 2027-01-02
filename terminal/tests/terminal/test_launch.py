@@ -1257,7 +1257,7 @@ class ConnectCommand(unittest.TestCase):
 
     def render(self, name, **kw):
         h = harness.find(name)
-        t = harness.target(kw.get("url", "http://127.0.0.1:18900"), kw.get("key"), "qwen3.8-flash-next-q2_0", kw.get("context", 32768))
+        t = harness.target(kw.get("url", "http://127.0.0.1:18900"), kw.get("key"), kw.get("model", "qwen3.8-flash-next-q2_0"), kw.get("context", 32768))
         return harness.render(h, t)
 
     def test_all_eight_are_tested_configs(self):
@@ -1392,6 +1392,29 @@ class ConnectCommand(unittest.TestCase):
         # the window every config was tested on keeps exactly the value it was tested at
         tested = harness.target("http://127.0.0.1:18900", None, "qwen3.8-flash-next-q2_0", 32768)
         self.assertEqual(harness.compact_at(tested), 15000)
+
+    def test_inkling_pi_defaults_at_128k(self):
+        out = self.render("pi", model="inkling-2-mini-rwht128-v2d", context=131072)
+        models_cfg = json.loads(out["files"][0]["text"])
+        settings_cfg = json.loads(out["files"][1]["text"])
+        strata_p = models_cfg["providers"]["strata"]
+        self.assertEqual(strata_p["compat"], {
+            "supportsDeveloperRole": False,
+            "supportsReasoningEffort": True,
+            "thinkingTokenBudgetField": "thinking_budget_tokens",
+        })
+        m0 = strata_p["models"][0]
+        self.assertEqual(m0["name"], "Inkling 2 Mini (Strata, local)")
+        self.assertEqual(m0["input"], ["text", "image"])
+        self.assertEqual(m0["maxTokens"], 16384)
+        self.assertEqual(m0["samplingParams"], {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02})
+        self.assertEqual(settings_cfg["defaultThinkingLevel"], "medium")
+        self.assertEqual(settings_cfg["thinkingBudgets"], {"minimal": 1024, "low": 4096, "medium": 8192, "high": 12288})
+        self.assertEqual(settings_cfg["compaction"], {
+            "enabled": True,
+            "reserveTokens": 32768,
+            "keepRecentTokens": 12288,
+        })
 
 
 class GpuRolesFlag(unittest.TestCase):

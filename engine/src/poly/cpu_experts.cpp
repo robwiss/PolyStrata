@@ -1093,7 +1093,7 @@ double nemo_now_ms_local() {
 void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, int gu_type, int u_type, int d_type,
                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
                  const std::function<void()>* meanwhile, const uint8_t* late, const std::function<void(int)>* wait,
-                 float situ_beta, float situ_lb, bool ungated_sqrelu) {
+                 float situ_beta, float situ_lb, bool ungated_sqrelu, bool rwht128_down) {
     const Rows tg = rows_of(gu_type), tu = rows_of(u_type), td = rows_of(d_type);
     const size_t gu_row = Q::row_bytes(gu_type, n_embd);
     const size_t u_row = Q::row_bytes(u_type, n_embd);
@@ -1477,6 +1477,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
         if (leftp[u].fetch_sub(1, std::memory_order_acq_rel) == 1)
             for (int i = i0; i < i1; ++i) {
                 const int j = byp[i];
+                if (rwht128_down) cpu_famelos_rwht128(hp + (size_t) j * n_ff, n_ff);
                 if (!ungated_sqrelu && e.tmac_down) {
                     Q::tmac_build_lut(hp + (size_t) j * n_ff, n_ff, e.tmac_d_fmt.group_size,
                                       hlutp + (size_t) j * h_lut_b, hlscp + (size_t) j * h_blk_d,

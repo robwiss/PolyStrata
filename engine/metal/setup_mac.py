@@ -74,6 +74,10 @@ def _shared_families() -> dict:
 
 
 MAC_POLY_FAMILIES = tuple(f for f, d in _shared_families().items() if d.get("engine") == "poly")
+# Models whose quantization format requires GPU kernels not yet ported to Metal (e.g. RWHT128 weight rotation).
+MAC_UNSUPPORTED_POLY_MODELS = {
+    "inkling": frozenset({"RWHT128-V2D"}),
+}
 
 
 def smaller_model_catalog() -> dict:
@@ -82,6 +86,7 @@ def smaller_model_catalog() -> dict:
     shared = _shared_families()
     for family in MAC_POLY_FAMILIES:
         fam = shared[family]
+        blocked = MAC_UNSUPPORTED_POLY_MODELS.get(family, frozenset())
         catalog[family] = {
             "title": fam["title"],
             "engine": "strata-poly",
@@ -92,6 +97,7 @@ def smaller_model_catalog() -> dict:
                         "files": [S.model_file(fam, model, i)
                                   for i in range(1, S.model_shards(fam, model) + 1)]}
                 for model, spec in S.family_models(family).items()
+                if model not in blocked
             },
         }
     return catalog
@@ -114,6 +120,9 @@ def model_catalog() -> dict:
         engine = "strata-q36" if family in S.OWN_PATH_FAMILIES else (
             "strata-poly" if fam.get("engine") == "poly" else "strata")
         models = fam["models"] if family in S.OWN_PATH_FAMILIES else S.family_models(family)
+        blocked = MAC_UNSUPPORTED_POLY_MODELS.get(family, frozenset())
+        if blocked:
+            models = {m: spec for m, spec in models.items() if m not in blocked}
         result[family] = dict(fam, models=models, metal_engine=engine)
     return result
 
@@ -459,13 +468,18 @@ def start(cfg_path: Path, port: int | None, open_browser: bool = True) -> int:
 def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     """Shared GGUF catalog and server, with native strata-poly Metal kernels."""
     fam = _shared_families()[a.family]
-    sizes = S.family_models(a.family)
+    all_sizes = S.family_models(a.family)
+    blocked = MAC_UNSUPPORTED_POLY_MODELS.get(a.family, frozenset())
+    sizes = {m: spec for m, spec in all_sizes.items() if m not in blocked}
     custom_shards = list(getattr(a, "_custom_shards", None) or ())
     if custom_shards:
         model = a.model or S.custom_gguf_tag(custom_shards, "custom")
-        d = sizes.get(model) or next(iter(sizes.values()))
+        d = all_sizes.get(model) or next(iter(all_sizes.values()))
         size_gb = sum(f.stat().st_size for f in custom_shards if f.is_file()) / 1e9
     else:
+        if a.model and a.model in blocked:
+            S.fail(f"{a.model} is not supported on Metal yet (requires CUDA/HIP RWHT128 weight rotation)",
+                   "choose one of: " + ", ".join(sizes))
         if a.model and a.model not in sizes:
             S.fail(f"{fam['title']} has no {a.model} file", "choose one of: " + ", ".join(sizes))
         # Unified memory is shared by the mapped weights, GPU buffers and macOS.
@@ -790,8 +804,13 @@ def setup_poly(a, info: dict, data: Path, elsewhere: list) -> int:
     if P.flag_value(cfg["args"], "--metal-memory") == "balanced":
         S.say("  balanced KV grows in 4096-token steps with 1024 tokens ahead, up to the chosen context")
     def after_carry(done: dict) -> None:
-        if a.family == "inkling" and "reasoning_effort" not in done:
-            done["reasoning_effort"] = S.inkling_default_effort(model)
+        if a.family == "inkling":
+            if "reasoning_effort" not in done:
+                done["reasoning_effort"] = S.inkling_default_effort(model)
+            if "sampling" not in done:
+                done["sampling"] = dict(S.INKLING_DEFAULT_SAMPLING)
+            if "reasoning_budget_tokens" not in done:
+                done["reasoning_budget_tokens"] = S.INKLING_DEFAULT_REASONING_BUDGET
 
         def drop_flag(flag: str, *, takes_value: bool) -> None:
             if isinstance(done.get("args"), list):

@@ -52,6 +52,8 @@ const char* const kUsage =
     "  --loop-bf16              Inkling 2 loop controllers in BF16\n"
     "  --no-loop-bf16           Inkling 2 loop controllers in F32\n"
     "  --loopcd-hidden F        Inkling 2 LoopCD-Hidden extrapolation weight in [0, 1]\n"
+    "  --rwht128-weights        Inkling 2 Famelos-Hive RWHT128 weight rotation (default: auto)\n"
+    "  --no-rwht128-weights     disable Inkling 2 RWHT128 weight rotation\n"
     "  --prompt-int8            enable Turing int8 prompt GEMM\n"
     "  --no-prompt-int8         disable int8 prompt GEMM\n"
     "  --cache-bias F           add F to VRAM-cached expert router scores\n"
@@ -299,6 +301,8 @@ int main(int argc, char** argv) {
             else if (a == "--loop-bf16") o.loop_bf16 = true;
             else if (a == "--no-loop-bf16") o.loop_bf16 = false;
             else if (a == "--loopcd-hidden") o.loopcd_hidden = real_num(a, val(), 0.f, 1.f);
+            else if (a == "--rwht128-weights") o.rwht128_weights = 1;
+            else if (a == "--no-rwht128-weights") o.rwht128_weights = 0;
             else if (a == "--prompt-int8") o.prompt_int8 = 1;
             else if (a == "--no-prompt-int8") o.prompt_int8 = 0;
             else if (a == "--cache-bias") o.cache_bias = real_num(a, val(), 0.f, 1e6f);

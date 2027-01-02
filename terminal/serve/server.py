@@ -159,6 +159,7 @@ from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file spli
 )
 from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file split)
     Detokenizer,
+    InklingCallHold,
     NO_LINE,
     OPENAI_MAX_STOP,
     SPLIT_REFUSED_FEATURES,
@@ -175,6 +176,9 @@ from serve.server_parts.core import (  # noqa: F401  (moved unchanged, file spli
     carry_leg,
     closest_declared,
     dead_markup_tail,
+    encode_inkling_retry_turn,
+    inkling_retry_note,
+    inkling_retry_turn,
     markup_names,
     prefill_leg_stats,
     prompt_tokens_seen,
@@ -18411,10 +18415,13 @@ class Service:
         # the names the parser takes as declared: the request's tools and those its history called (#4663)
         declared = [t.get("name") for t in parser_tools or []
                     if isinstance(t, dict) and isinstance(t.get("name"), str)]
-        # (a): armed for a request with tools, on the template's own call form (the Qwen form; a JSON-form parser or another
-        # family keeps sending the text as it is)
-        hold = ToolMarkupHold(bool(self.tool_markup_retry and declared and self.family in (None, "qwen4")
-                                   and self.parser_cls is OutputParser))
+        # (a): armed for a request with tools, on the template's own call form (the Qwen form, and Inkling 2's call blocks;
+        # a JSON-form parser or another family keeps sending the text as it is)
+        if self.family == "inkling" and self.parser_cls is InklingOutputParser:
+            hold = InklingCallHold(bool(self.tool_markup_retry and declared))
+        else:
+            hold = ToolMarkupHold(bool(self.tool_markup_retry and declared and self.family in (None, "qwen4")
+                                       and self.parser_cls is OutputParser))
         parser_done, markup_retried = False, None
 
         def cut(evs):
@@ -18442,7 +18449,7 @@ class Service:
         forced_text = force                             # (a): the retry opens a forced call again (tool_choice)
         opening = []                                    # without thinking the prompt ends with the forced opening:
         if force and not thinking:                      # the parser reads it as if the model had written it
-            opening, force = parser.feed(force), None
+            opening, force = cut(parser.feed(force)), None
         tail = ""                                       # the last characters written (the newlines before a call)
         answered, close_retried = False, False          # #1053: content or a call came out; the thinking was closed
         nf_retried = False                              # #879: the request was sent again after non-finite logits
@@ -19442,19 +19449,29 @@ class Service:
                             # (a): the model stopped (a request with tools).  Read the rest of its output here, as the
                             # end would: a call that is whole there goes out as one; when the reply ends in tool-call
                             # markup that is no call (held back, not sent), it is written again once
+                            need_end = isinstance(hold, InklingCallHold) and parser.state != "content"
                             for ev in cut(parser.finish("stop")):
                                 yield "event", ev
                             parser_done = True
-                            dead = dead_markup_tail(hold.text) if hold.held and not hold.calls else None
+                            dead = hold.dead()
                             if dead is not None:
-                                names = [x for x in markup_names(hold.text) if x not in declared]
+                                written = [parser.aliases.get(x, x) for x in hold.names()]
+                                names = [x for x in written if not parser._callable(x)]
                                 kind = "rejected" if names else dead[1]
                                 near = closest_declared(names[0], declared) if names else None
-                                note = tool_retry_note(kind, names[:3], declared, near)
-                                think_off = "<think></think>" if self.compact_think else "<think>\n\n</think>\n\n"
-                                extra = self.tok.encode(IM_END + "\n<|im_start|>user\n" + note + IM_END
-                                                        + "\n<|im_start|>assistant\n" + think_off
-                                                        + (forced_text or ""), parse_special=True)
+                                if isinstance(hold, InklingCallHold):
+                                    # Inkling 2: the call is answered as a tool answers it, with the error, in the
+                                    # template's own tool turn; the model's next reply follows
+                                    note = inkling_retry_note(kind, names[:3], declared, near)
+                                    extra = encode_inkling_retry_turn(
+                                        self.tok, written[0] if written else "tool", note,
+                                        close=need_end, forced=forced_text or "")
+                                else:
+                                    note = tool_retry_note(kind, names[:3], declared, near)
+                                    think_off = "<think></think>" if self.compact_think else "<think>\n\n</think>\n\n"
+                                    turn = (IM_END + "\n<|im_start|>user\n" + note + IM_END
+                                            + "\n<|im_start|>assistant\n" + think_off)
+                                    extra = self.tok.encode(turn + (forced_text or ""), parse_special=True)
                                 if max_new - n - len(extra) >= TOOL_RETRY_MIN_ROOM:
                                     dropped = hold.drop()
                                     hold.armed = False          # one retry: its own reply goes out as it is written
@@ -19797,12 +19814,9 @@ class Service:
         if declared:
             # strata_unread_tool_markup (GUI-C-1116 reads it): the reply the client got ends in tool-call markup that is
             # no call and is not one of strata_rejected_tool_calls' (a declared name's block that does not read, a cut one)
-            text = hold.reply_text()
-            tail_markup = dead_markup_tail(text)
-            if tail_markup is not None:
-                said = {e["name"] for e in rejected}
-                if not said.intersection(markup_names(text[tail_markup[0]:])):
-                    done["unread_tool_markup"] = {"reason": tail_markup[1], "chars": len(text) - tail_markup[0]}
+            unread_tail = hold.unread_tail({e["name"] for e in rejected}, finish, getattr(parser, "aliases", None))
+            if unread_tail is not None:
+                done["unread_tool_markup"] = unread_tail
             if "unread_tool_markup" not in done and hold.started - hold.finished and finish != "cancel" and not cancel.is_set():
                 # a call the model had started (tool_start and argument pieces were sent) and the output ended inside - max tokens, or a
                 # stop in the middle of it: no tool_call follows and no markup is in the answer's text to find above.  The client still

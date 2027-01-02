@@ -19,6 +19,7 @@ from tools import test_setup_glm as glm_tests  # noqa: E402
 FAM = setup.FAMILIES["inkling"]
 SIZES = [
     ("UD-Q4_K_XL", "Inkling-2-Mini-UD-Q4_K_XL.gguf", 17629760736),
+    ("RWHT128-V2D", "Inkling-2-Mini-RWHT128-V2D.gguf", 12887517984),
     ("IQ3_S", "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf", 11425259648),
     ("UD-Q3_K_XL", "Inkling-2-Mini-UD-Q3_K_XL.gguf", 13631779296),
     ("UD-Q2_K_XL", "Inkling-2-Mini-UD-Q2_K_XL.gguf", 9138716608),
@@ -36,6 +37,8 @@ class Pins(unittest.TestCase):
                                     r"Mainline_Support/$")
         self.assertRegex(FAM["draft_hf"], r"^https://huggingface.co/strata-engine/Inkling-2-Mini-DFlash2/resolve/[0-9a-f]{40}/$")
         self.assertRegex(FAM["mmproj_hf"], r"^https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/[0-9a-f]{40}/$")
+        self.assertRegex(FAM["models"]["RWHT128-V2D"]["hf"],
+                         r"^https://huggingface.co/robwiss/Inkling-2-Mini-RWHT128-GGUF/resolve/[0-9a-f]{40}/$")
         self.assertEqual(setup.ms_file(FAM["draft_hf"] + DFLASH2), ("strata-engine/Inkling-2-Mini-DFlash2", DFLASH2))
         self.assertEqual(list(FAM["sha256"]), [fn for _, fn, _ in SIZES] + [DFLASH2, DSPARK, FAM["mmproj"]])
         self.assertEqual(FAM["sha256"][DFLASH2], DFLASH2_PIN)
@@ -82,15 +85,22 @@ class Main(unittest.TestCase):
                 self.assertNotIn("parallel", cfg)                                 # opt-in: written when asked
                 self.assertNotIn("vision", cfg)
                 self.assertEqual(cfg.get("reasoning_effort"), "low" if size == "UD-Q2_K_XL" else 0.4)
+                self.assertEqual(cfg.get("sampling"), {"temperature": 0.75, "top_p": 0.9, "top_k": 0, "min_p": 0.02})
+                self.assertEqual(cfg.get("reasoning_budget_tokens"), 8192)
                 self.assertIn("--parallel 2 to 4", out)                           # offered, as for the other families
-        # Re-running setup keeps a user-customized reasoning_effort in the existing config
+        # Re-running setup keeps user-customized reasoning_effort, sampling, and reasoning_budget_tokens
         cfg_path = self.t / "strata-inkling-ud-q3_k_xl.json"
         saved = json.loads(cfg_path.read_text())
         saved["reasoning_effort"] = "high"
+        saved["sampling"] = {"temperature": 1.0, "top_p": 0.95}
+        saved["reasoning_budget_tokens"] = 0
         cfg_path.write_text(json.dumps(saved))
         code, out, _ = self.main(family="inkling", model="UD-Q3_K_XL", ram=64.0, vram=32607 / 1024)
         self.assertEqual(code, 0, out)
-        self.assertEqual(json.loads(cfg_path.read_text()).get("reasoning_effort"), "high")
+        reloaded = json.loads(cfg_path.read_text())
+        self.assertEqual(reloaded.get("reasoning_effort"), "high")
+        self.assertEqual(reloaded.get("sampling"), {"temperature": 1.0, "top_p": 0.95})
+        self.assertEqual(reloaded.get("reasoning_budget_tokens"), 0)
 
     def test_a_card_that_holds_part_of_the_experts_gets_the_small_card_flags(self):
         # an 8 GB card: Q5_K attention, BF16 loop controllers, tail skip 4; expert swaps stay on (the default)
@@ -290,6 +300,155 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(cfg["backend"], "hip")
         self.assertNotIn("--draft-model", cfg["args"])
+
+    def run_card(self, argv=(), *, vram=12288 / 1024, ram=32.0, arch="86", name="NVIDIA GeForce RTX 3080 Ti",
+                 model=False, answers=None):
+        """Run setup.main() for Inkling 2 Mini on a mocked NVIDIA GPU with explicit arch and VRAM."""
+        from unittest import mock
+        card = [{"index": 0, "name": name, "vram_gb": vram, "arch": arch, "driver": "621.14"}]
+        real_main = setup.main
+
+        def card_main():
+            with mock.patch.object(setup, "gpus", lambda: card):
+                return real_main()
+
+        with mock.patch.object(setup, "main", card_main):
+            return self.main(argv, family="inkling", model=model, ram=ram, vram=vram, answers=answers)
+
+    def test_12gb_ampere_defaults_to_rwht128_v2d_coding_agent_settings(self):
+        import shutil
+        for ram in (32.0, 64.0):
+            with self.subTest(ram=ram):
+                for p in self.t.glob("strata-inkling-*.json"):
+                    p.unlink()
+                shutil.rmtree(self.t / "models", ignore_errors=True)
+                self.downloads = []
+                code, out, cfg = self.run_card(ram=ram, vram=12288 / 1024, arch="86")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(cfg["model_name"], "inkling-2-mini-rwht128-v2d")
+                args = cfg["args"]
+                self.assertEqual(args[args.index("--kv") + 1], "q8_0")
+                self.assertEqual(args[args.index("--mirror-mib") + 1], "2048")
+                for flag in ("--tail-skip", "--attn-requant", "--loop-bf16", "--draft-model"):
+                    self.assertNotIn(flag, args)
+                self.assertNotIn("small_card", cfg)
+                self.assertEqual(self.downloads, [FAM["models"]["RWHT128-V2D"]["hf"] + "Inkling-2-Mini-RWHT128-V2D.gguf"])
+                self.assertNotIn("compact/summarize", out)
+
+        # --context 131072 prints the 96K compaction tip near "All set."
+        code, out, cfg = self.run_card(("--context", "131072"), ram=64.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(cfg["args"][cfg["args"].index("--max-context") + 1], "131072")
+        self.assertIn("~96K tokens", out)
+
+    def test_12gb_rwht128_v2d_opt_outs_and_low_ram_mirror_guard(self):
+        # --kv fp16 opts out of the default --kv q8_0 and stays fp16 across a rerun without --kv
+        code, out, cfg = self.run_card(("--kv", "fp16"), ram=32.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(cfg["model_name"], "inkling-2-mini-rwht128-v2d")
+        self.assertNotIn("--kv", cfg["args"])
+        self.assertEqual(cfg["args"][cfg["args"].index("--mirror-mib") + 1], "2048")
+        code, out, cfg = self.run_card(ram=32.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("--kv", cfg["args"])
+        self.assertEqual(cfg["args"].count("--mirror-mib"), 1)
+
+        # --inkling-small-card on opts into the small-card flags and persists across a rerun
+        code, out, cfg = self.run_card(("--inkling-small-card", "on"), ram=32.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assert_on(cfg["args"])
+        self.assertEqual(cfg.get("small_card"), "on")
+        code, out, cfg = self.run_card(ram=32.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assert_on(cfg["args"])
+        self.assertEqual(cfg.get("small_card"), "on")
+
+        # Explicit --inkling-small-card off persists across a 12 GB rerun and survives moving to an 8 GB card
+        code, out, cfg = self.run_card(("--inkling-small-card", "off"), ram=32.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        for flag in self.SMALL:
+            self.assertNotIn(flag, cfg["args"])
+        self.assertEqual(cfg.get("small_card"), "off")
+        code, out, cfg = self.run_card(ram=32.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(cfg.get("small_card"), "off")
+        code, out, cfg = self.run_card(ram=32.0, vram=8188 / 1024, arch="89", name="NVIDIA GeForce RTX 4070 Laptop",
+                                       model="RWHT128-V2D")
+        self.assertEqual(code, 0, out)
+        for flag in self.SMALL:
+            self.assertNotIn(flag, cfg["args"])
+        self.assertEqual(cfg.get("small_card"), "off")
+
+        # Fresh --basinkv on 12 GB RWHT128-V2D omits auto --kv q8_0 cleanly without a spurious omission warning
+        for p in self.t.glob("strata-inkling-*.json"):
+            p.unlink()
+        code, out, cfg = self.run_card(("--basinkv",), ram=32.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assertIn("--basinkv", cfg["args"])
+        self.assertNotIn("--kv", cfg["args"])
+        self.assertNotIn("omitting --kv q8_0", out)
+
+        # 16 GB RAM omits --mirror-mib while keeping RWHT128-V2D and --kv q8_0
+        for p in self.t.glob("strata-inkling-*.json"):
+            p.unlink()
+        code, out, cfg = self.run_card(ram=16.0, vram=12288 / 1024, arch="86")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(cfg["model_name"], "inkling-2-mini-rwht128-v2d")
+        self.assertEqual(cfg["args"][cfg["args"].index("--kv") + 1], "q8_0")
+        self.assertNotIn("--mirror-mib", cfg["args"])
+        for flag in self.SMALL:
+            self.assertNotIn(flag, cfg["args"])
+
+    def test_16gb_ampere_defaults_to_rwht128_v2d_whole_card_with_drafter(self):
+        code, out, cfg = self.run_card(ram=32.0, vram=16303 / 1024, arch="89", name="NVIDIA GeForce RTX 4080")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(cfg["model_name"], "inkling-2-mini-rwht128-v2d")
+        self.assertIn("--draft-model", cfg["args"])
+        self.assertNotIn("--kv", cfg["args"])
+        self.assertNotIn("--mirror-mib", cfg["args"])
+        for flag in self.SMALL:
+            self.assertNotIn(flag, cfg["args"])
+
+    def test_20gb_24gb_and_32gb_still_default_to_ud_q4_k_xl_with_drafter(self):
+        for vram, arch, name in ((19.95, "86", "NVIDIA RTX A4500"),
+                                 (24.0, "89", "NVIDIA GeForce RTX 4090"),
+                                 (32607 / 1024, "120", "NVIDIA GeForce RTX 5090")):
+            with self.subTest(vram=vram):
+                for p in self.t.glob("strata-inkling-*.json"):
+                    p.unlink()
+                code, out, cfg = self.run_card(ram=64.0, vram=vram, arch=arch, name=name)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(cfg["model_name"], "inkling-2-mini-ud-q4_k_xl")
+                self.assertIn("--draft-model", cfg["args"])
+                self.assertNotIn("--mirror-mib", cfg["args"])
+                self.assertNotIn("--kv", cfg["args"])
+
+    def test_8gb_and_turing_do_not_default_to_rwht128_v2d_and_8gb_keeps_small_card_flags(self):
+        # 8 GB with 16 GB RAM defaults to IQ3_S (not RWHT128-V2D) and keeps small_card_args
+        code, out, cfg = self.run_card(ram=16.0, vram=8188 / 1024, arch="89", name="NVIDIA GeForce RTX 4070 Laptop")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(cfg["model_name"], "inkling-2-mini-iq3_s")
+        self.assert_on(cfg["args"])
+        self.assertNotIn("--mirror-mib", cfg["args"])
+
+        # 8 GB with 32 GB RAM defaults to UD-Q4_K_XL (not RWHT128-V2D) and keeps small_card_args
+        for p in self.t.glob("strata-inkling-*.json"):
+            p.unlink()
+        code, out, cfg = self.run_card(ram=32.0, vram=8188 / 1024, arch="89", name="NVIDIA GeForce RTX 4070 Laptop")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(cfg["model_name"], "inkling-2-mini-ud-q4_k_xl")
+        self.assert_on(cfg["args"])
+        self.assertNotIn("--mirror-mib", cfg["args"])
+
+        # 10 GB Ampere (below 11.5 GiB) and Turing 12 GB (arch 75 < 80) do not pick RWHT128-V2D unasked
+        for vram, arch, name in ((10.0, "86", "NVIDIA GeForce RTX 3080"),
+                                 (12.0, "75", "NVIDIA GeForce RTX 2080 Ti")):
+            with self.subTest(vram=vram, arch=arch):
+                for p in self.t.glob("strata-inkling-*.json"):
+                    p.unlink()
+                code, out, cfg = self.run_card(ram=32.0, vram=vram, arch=arch, name=name)
+                self.assertEqual(code, 0, out)
+                self.assertNotEqual(cfg["model_name"], "inkling-2-mini-rwht128-v2d")
 
 
 

@@ -1,0 +1,25 @@
+[strata] 2026-12-22 07:51:27 engine started: <work>\build\strata-poly.exe --serve --model <work>\quant-exp\inkling2_rwht128_v2_d_12p0g.gguf --max-context 131072 --kv q8_0 --expert-profile <work>\expert-profile.txt --conversation-cache-mib 0 --prompt-cache 3 --mirror-mib 1024
+strata-poly: RWHT128 weight rotation active (Famelos-Hive D*H128*D on attn_o/ffn_in/ffn_down/output)
+strata-poly: prompt prefill i8_mma coverage: 48/48 expert matrices (gu: 24/24, down: 24/24)
+strata-poly: bounded pinned host L2 mirror capped to 1023.0 / 1024 MiB (partial; card_far disabled)
+strata-poly: the 297 experts outside VRAM in 1.0 GiB of pinned memory in 0.2 s
+strata-poly: loaded in 4.8 s; 2110 of 3072 routed experts in VRAM (7.7 GiB), 14 CPU threads
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata-poly: VRAM pressure guard: dxgi=10296/10568 MiB cuda_free=272 MiB -> arena=7040 MiB vpool=0 MiB released=0 MiB
+strata-poly: the expert cache 2110 -> 1844 experts (6.87 GiB) for the VRAM free now, 1082 MiB left
+strata-poly: VRAM pressure guard: dxgi=9516/10531 MiB cuda_free=1015 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 18 tokens = 0 reused + 18 read in 836 ms (21.5 tok/s), 8 generated in 415 ms (19.3 tok/s)
+strata-poly: VRAM pressure guard: dxgi=10094/10516 MiB cuda_free=422 MiB -> arena=6976 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 850 tokens = 0 reused + 850 read in 2029 ms (419.0 tok/s), 56 generated in 1589 ms (35.2 tok/s)
+strata-poly: VRAM pressure guard: dxgi=10094/10501 MiB cuda_free=407 MiB -> arena=6976 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 1040 tokens = 849 reused + 191 read in 585 ms (326.2 tok/s), 102 generated in 1287 ms (79.2 tok/s)
+strata-poly: VRAM pressure guard: dxgi=10106/10501 MiB cuda_free=395 MiB -> arena=6976 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 1251 tokens = 1039 reused + 212 read in 601 ms (352.8 tok/s), 54 generated in 699 ms (77.2 tok/s)
+strata-poly: VRAM pressure guard: dxgi=10106/10501 MiB cuda_free=395 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 1895 tokens = 1304 reused + 591 read in 795 ms (743.1 tok/s), 100 generated in 1135 ms (88.1 tok/s)
+strata-poly: VRAM pressure guard: dxgi=10106/10568 MiB cuda_free=462 MiB -> arena=7680 MiB vpool=0 MiB released=0 MiB
+strata-poly: VRAM pressure guard: dxgi=9540/10562 MiB cuda_free=1022 MiB -> arena=7616 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 3288 tokens = 1894 reused + 1394 read in 1801 ms (774.1 tok/s), 292 generated in 3402 ms (85.8 tok/s)
+strata-poly: VRAM pressure guard: dxgi=9486/10501 MiB cuda_free=1015 MiB -> arena=7488 MiB vpool=0 MiB released=0 MiB
+strata serve: prompt 4530 tokens = 3287 reused + 1243 read in 1499 ms (829.4 tok/s), 78 generated in 983 ms (79.3 tok/s)
+strata-poly: VRAM pressure guard: dxgi=10062/10501 MiB cuda_free=439 MiB -> arena=6848 MiB vpool=0 MiB released=0 MiB
