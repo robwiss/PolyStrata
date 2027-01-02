@@ -1,0 +1,306 @@
+{
+  "updated_at": "2027-01-02T11:28:33+00:00",
+  "model_submission_name": "inkling-2-mini-rwht128-v2d-polystrata-0.1.66-t075-c96k",
+  "n_target": 500,
+  "n_completed": 500,
+  "resolved": 362,
+  "resolve_rate_pct": 72.4,
+  "wilson_95_ci": [
+    68.32,
+    76.14
+  ],
+  "submitted": 485,
+  "submit_rate_pct": 97.0,
+  "patch_applied": 486,
+  "empty_patches": 14,
+  "grade_errors": 0,
+  "network_none_verified": 500,
+  "mean_turns": 34.6,
+  "mean_wall_mins": 5.45,
+  "total_wall_hours": 45.41,
+  "total_llm_hours": 38.7,
+  "session_elapsed_hours": 45.45,
+  "eta_remaining_hours": 0.0,
+  "agg_eff_tps": 59.26,
+  "prompt_tokens_cum": 466968690,
+  "cached_tokens_cum": 456435101,
+  "kv_cache_hit_pct": 97.74,
+  "completion_tokens_cum": 8257062,
+  "total_stop_length_turns": 13,
+  "total_empty_tool_turns": 13,
+  "total_malformed_tool_turns": 0,
+  "total_compactions": 45,
+  "total_http_retries": 0,
+  "ending_modes": {
+    "submitted": {
+      "total": 485,
+      "resolved": 361
+    },
+    "turn_limit_250": {
+      "total": 6,
+      "resolved": 0
+    },
+    "context_limit_128k": {
+      "total": 8,
+      "resolved": 0
+    },
+    "repeated_format_error": {
+      "total": 1,
+      "resolved": 1
+    }
+  },
+  "vs_2026_12_23_baseline_on_same_tasks": {
+    "paired_n": 500,
+    "baseline_resolved": 317,
+    "baseline_rate_pct": 63.4,
+    "new_resolved": 362,
+    "new_rate_pct": 72.4,
+    "net_delta_tasks": 45,
+    "net_delta_pp": 9.0,
+    "wins": 89,
+    "losses": 44,
+    "ties_both_pass": 273,
+    "ties_both_fail": 94,
+    "baseline_wall_hours": 131.06,
+    "new_wall_hours": 45.41,
+    "wall_speedup_x": 2.89,
+    "prompt_token_change_pct": -85.0,
+    "mcnemar_chi2_cc": 14.5564,
+    "mcnemar_exact_two_sided_p": 0.000118579
+  },
+  "per_repo": {
+    "pallets/flask": {
+      "total": 1,
+      "resolved": 1,
+      "patch_applied": 1,
+      "resolve_rate_pct": 100.0,
+      "wilson_95_ci": [
+        20.65,
+        100.0
+      ],
+      "eff_tok_s": 55.82,
+      "baseline_resolved": 1,
+      "baseline_rate_pct": 100.0,
+      "delta_tasks": 0,
+      "delta_pp": 0.0,
+      "wins": 0,
+      "losses": 0
+    },
+    "mwaskom/seaborn": {
+      "total": 2,
+      "resolved": 1,
+      "patch_applied": 2,
+      "resolve_rate_pct": 50.0,
+      "wilson_95_ci": [
+        9.45,
+        90.55
+      ],
+      "eff_tok_s": 60.29,
+      "baseline_resolved": 1,
+      "baseline_rate_pct": 50.0,
+      "delta_tasks": 0,
+      "delta_pp": 0.0,
+      "wins": 1,
+      "losses": 1
+    },
+    "psf/requests": {
+      "total": 8,
+      "resolved": 3,
+      "patch_applied": 7,
+      "resolve_rate_pct": 37.5,
+      "wilson_95_ci": [
+        13.68,
+        69.43
+      ],
+      "eff_tok_s": 60.15,
+      "baseline_resolved": 3,
+      "baseline_rate_pct": 37.5,
+      "delta_tasks": 0,
+      "delta_pp": 0.0,
+      "wins": 0,
+      "losses": 0
+    },
+    "pylint-dev/pylint": {
+      "total": 10,
+      "resolved": 4,
+      "patch_applied": 9,
+      "resolve_rate_pct": 40.0,
+      "wilson_95_ci": [
+        16.82,
+        68.73
+      ],
+      "eff_tok_s": 59.09,
+      "baseline_resolved": 3,
+      "baseline_rate_pct": 30.0,
+      "delta_tasks": 1,
+      "delta_pp": 10.0,
+      "wins": 1,
+      "losses": 0
+    },
+    "pytest-dev/pytest": {
+      "total": 19,
+      "resolved": 15,
+      "patch_applied": 19,
+      "resolve_rate_pct": 78.95,
+      "wilson_95_ci": [
+        56.67,
+        91.49
+      ],
+      "eff_tok_s": 62.02,
+      "baseline_resolved": 15,
+      "baseline_rate_pct": 78.95,
+      "delta_tasks": 0,
+      "delta_pp": 0.0,
+      "wins": 2,
+      "losses": 2
+    },
+    "astropy/astropy": {
+      "total": 22,
+      "resolved": 16,
+      "patch_applied": 22,
+      "resolve_rate_pct": 72.73,
+      "wilson_95_ci": [
+        51.85,
+        86.85
+      ],
+      "eff_tok_s": 59.32,
+      "baseline_resolved": 14,
+      "baseline_rate_pct": 63.64,
+      "delta_tasks": 2,
+      "delta_pp": 9.09,
+      "wins": 6,
+      "losses": 4
+    },
+    "pydata/xarray": {
+      "total": 22,
+      "resolved": 19,
+      "patch_applied": 22,
+      "resolve_rate_pct": 86.36,
+      "wilson_95_ci": [
+        66.67,
+        95.25
+      ],
+      "eff_tok_s": 60.67,
+      "baseline_resolved": 15,
+      "baseline_rate_pct": 68.18,
+      "delta_tasks": 4,
+      "delta_pp": 18.18,
+      "wins": 4,
+      "losses": 0
+    },
+    "scikit-learn/scikit-learn": {
+      "total": 32,
+      "resolved": 26,
+      "patch_applied": 32,
+      "resolve_rate_pct": 81.25,
+      "wilson_95_ci": [
+        64.69,
+        91.11
+      ],
+      "eff_tok_s": 63.43,
+      "baseline_resolved": 28,
+      "baseline_rate_pct": 87.5,
+      "delta_tasks": -2,
+      "delta_pp": -6.25,
+      "wins": 1,
+      "losses": 3
+    },
+    "matplotlib/matplotlib": {
+      "total": 34,
+      "resolved": 25,
+      "patch_applied": 34,
+      "resolve_rate_pct": 73.53,
+      "wilson_95_ci": [
+        56.88,
+        85.4
+      ],
+      "eff_tok_s": 60.61,
+      "baseline_resolved": 20,
+      "baseline_rate_pct": 58.82,
+      "delta_tasks": 5,
+      "delta_pp": 14.71,
+      "wins": 8,
+      "losses": 3
+    },
+    "sphinx-doc/sphinx": {
+      "total": 44,
+      "resolved": 29,
+      "patch_applied": 42,
+      "resolve_rate_pct": 65.91,
+      "wilson_95_ci": [
+        51.14,
+        78.12
+      ],
+      "eff_tok_s": 56.51,
+      "baseline_resolved": 25,
+      "baseline_rate_pct": 56.82,
+      "delta_tasks": 4,
+      "delta_pp": 9.09,
+      "wins": 9,
+      "losses": 5
+    },
+    "sympy/sympy": {
+      "total": 75,
+      "resolved": 52,
+      "patch_applied": 70,
+      "resolve_rate_pct": 69.33,
+      "wilson_95_ci": [
+        58.17,
+        78.61
+      ],
+      "eff_tok_s": 60.08,
+      "baseline_resolved": 41,
+      "baseline_rate_pct": 54.67,
+      "delta_tasks": 11,
+      "delta_pp": 14.66,
+      "wins": 18,
+      "losses": 7
+    },
+    "django/django": {
+      "total": 231,
+      "resolved": 171,
+      "patch_applied": 226,
+      "resolve_rate_pct": 74.03,
+      "wilson_95_ci": [
+        68.01,
+        79.25
+      ],
+      "eff_tok_s": 58.89,
+      "baseline_resolved": 151,
+      "baseline_rate_pct": 65.37,
+      "delta_tasks": 20,
+      "delta_pp": 8.66,
+      "wins": 39,
+      "losses": 19
+    }
+  },
+  "weights": {
+    "file": "Inkling-2-Mini-RWHT128-V2D.gguf",
+    "bytes": 12887517984,
+    "sha256": "6de6fee90cd01e042adf05672dbb97710e99259340eb42cd849ccfe1f4e98bb1"
+  },
+  "protocol": {
+    "dataset": "SWE-bench/SWE-bench_Verified",
+    "split": "test",
+    "scaffold": "mini-swe-agent-3.1.0-bash-only",
+    "pass_at_k": 1,
+    "selective_retries": false,
+    "harness_loop_hacks": false,
+    "hints_used": false,
+    "network_isolation": "docker --network none (verified 500/500)",
+    "temperature": 0.75,
+    "top_p": 0.9,
+    "top_k": 0,
+    "min_p": 0.02,
+    "max_tokens": 16384,
+    "thinking_budget_tokens": 8192,
+    "reasoning_effort": "medium (0.4 in PolyStrata server)",
+    "compact_at_tokens": 96000,
+    "keep_recent_tokens": 12288,
+    "max_compactions": 3,
+    "max_turns": 250,
+    "bash_timeout": 120,
+    "drafter_policy": "none",
+    "grader": "official swebench 5.0.2 Docker"
+  }
+}

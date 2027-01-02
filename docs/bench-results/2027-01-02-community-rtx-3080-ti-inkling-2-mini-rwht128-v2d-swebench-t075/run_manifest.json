@@ -1,0 +1,70 @@
+{
+  "created_at_utc": "2026-12-31T13:59:22+00:00",
+  "model_submission_name": "inkling-2-mini-rwht128-v2d-polystrata-0.1.66-t075-c96k",
+  "dataset": "SWE-bench/SWE-bench_Verified",
+  "split": "test",
+  "n_instances": 500,
+  "ordering": "swebench-500-tasks.csv (exact 500-set match to SWE-bench/SWE-bench_Verified test)",
+  "protocol": {
+    "pass_at_k": 1,
+    "selective_retries": false,
+    "harness_loop_hacks": false,
+    "hints_used": false,
+    "network_isolation": "docker --network none (verified per container)",
+    "scaffold": "mini-swe-agent 3.1.0 swebench.yaml bash-only",
+    "grader": "swebench 5.0.2 Docker run_evaluation"
+  },
+  "config": {
+    "url": "http://<host>:8081/v1/chat/completions",
+    "model": "inkling-2-mini-prod",
+    "temperature": 0.75,
+    "top_p": 0.9,
+    "top_k": 0,
+    "min_p": 0.02,
+    "repeat_penalty": null,
+    "frequency_penalty": null,
+    "presence_penalty": null,
+    "max_tokens": 16384,
+    "thinking_budget_tokens": 8192,
+    "reasoning_effort": "medium",
+    "compact_at_tokens": 96000,
+    "keep_recent_tokens": 12288,
+    "keep_units": 4,
+    "max_compactions": 3,
+    "ctrl_stop_tokens": 129500,
+    "max_turns": 250,
+    "bash_timeout": 120
+  },
+  "server_props_snapshot": {
+    "default_generation_settings": {
+      "n_ctx": 131072,
+      "params": {
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "n_predict": -1
+      }
+    },
+    "total_slots": 1,
+    "model_alias": "inkling-2-mini-prod",
+    "chat_template_caps": {
+      "supports_tools": false,
+      "supports_tool_calls": false,
+      "supports_system_role": true,
+      "supports_parallel_tool_calls": false,
+      "supports_preserve_reasoning": true
+    },
+    "modalities": {
+      "vision": true
+    },
+    "models_autoload": true,
+    "is_sleeping": false,
+    "model_path": "<data>/models/inkling-RWHT128-V2D/Inkling-2-Mini-RWHT128-V2D.gguf",
+    "build_info": "PolyStrata 0.1.66",
+    "chat_template_sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
+  },
+  "weights": {
+    "file": "Inkling-2-Mini-RWHT128-V2D.gguf (inkling2_rwht128_v2_d_12p0g.gguf)",
+    "sha256": "6de6fee90cd01e042adf05672dbb97710e99259340eb42cd849ccfe1f4e98bb1"
+  },
+  "completed_at_utc": "2027-01-02T11:28:33+00:00"
+}

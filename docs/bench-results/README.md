@@ -4,7 +4,7 @@ Raw results and short reports from measurement runs, one folder per run, named b
 the PolyStrata version, hardware and method of its own day, and none is a statement about a later release. Current numbers are in the
 [docs](../README.md) and the [README](../../README.md); how to measure is in [BENCHMARK_PROTOCOL.md](../BENCHMARK_PROTOCOL.md).
 
-This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 252 folders and 3 loose files, 5140 files in all.
+This page is built by `python tools/bench_results_index.py` (`--check` fails when a folder is missing from it). 253 folders and 3 loose files, 5147 files in all.
 
 
 ## 2026-09
@@ -278,6 +278,12 @@ This page is built by `python tools/bench_results_index.py` (`--check` fails whe
 | [2026-12-19-community-rtx-4050-laptop-gpu-qwen4-35b-a3b-ud-iq2-xs-thinking-off-diagnostic](2026-12-19-community-rtx-4050-laptop-gpu-qwen4-35b-a3b-ud-iq2-xs-thinking-off-diagnostic/) | Qwen4-35B-A3B UD-IQ2_XS — Thinking-Off Diagnostic | 9 |
 | [2026-12-19-rtx2060-windows](2026-12-19-rtx2060-windows/) | [Benchmark] Single vs. dual RTX 2060 on Windows with Swift Qwen4 35B A3B | 10 |
 | [2026-12-23-community-rtx-3080-ti-inkling-2-mini-rwht128-v2d](2026-12-23-community-rtx-3080-ti-inkling-2-mini-rwht128-v2d/) | Community benchmark on RTX 3080 Ti 12 GB: Inkling 2 Mini RWHT128-V2D — 500-task SWE-bench Verified (63.4%) and 96K compaction (+5.1 pp) | 7 |
+
+## 2027-01
+
+| Folder | What | Files |
+| --- | --- | ---: |
+| [2027-01-02-community-rtx-3080-ti-inkling-2-mini-rwht128-v2d-swebench-t075](2027-01-02-community-rtx-3080-ti-inkling-2-mini-rwht128-v2d-swebench-t075/) | Community benchmark on RTX 3080 Ti 12 GB: Inkling 2 Mini RWHT128-V2D — Full 500-Task SWE-bench Verified (72.40%, +9.00 pp, 2.89× faster) | 7 |
 
 ## Loose files
 
